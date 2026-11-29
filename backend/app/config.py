@@ -18,6 +18,14 @@ class Settings(BaseSettings):
     neon_auth_url: str = ""
     frontend_url: str = "http://localhost:5173"
     jwt_leeway_seconds: int = Field(default=120, ge=0)
+    vapid_public_key: str = ""
+    vapid_private_key: str = ""
+    vapid_subject: str = "mailto:admin@ajofun.pages.dev"
+    push_cron_secret: str = ""
+
+    @property
+    def web_push_enabled(self) -> bool:
+        return bool(self.vapid_public_key.strip() and self.vapid_private_key.strip())
 
     @property
     def jwks_url(self) -> str:

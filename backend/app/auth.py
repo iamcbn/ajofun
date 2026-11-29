@@ -22,6 +22,7 @@ class AuthenticatedUser:
     email: str | None = None
     name: str | None = None
     email_verified: bool = True
+    exp: int | None = None
 
 
 @lru_cache(maxsize=4)
@@ -99,11 +100,15 @@ def verify_neon_jwt(token: str) -> AuthenticatedUser:
     if email_verified is None:
         email_verified = payload.get("emailVerified", True)
 
+    raw_exp = payload.get("exp")
+    exp = int(raw_exp) if isinstance(raw_exp, (int, float)) else None
+
     return AuthenticatedUser(
         user_id=sub,
         email=payload.get("email") if isinstance(payload.get("email"), str) else None,
         name=payload.get("name") if isinstance(payload.get("name"), str) else None,
         email_verified=bool(email_verified),
+        exp=exp,
     )
 
 

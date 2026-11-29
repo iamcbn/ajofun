@@ -1,16 +1,23 @@
+import asyncio
 from collections.abc import Generator
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
 from decimal import Decimal
+import ssl
+import threading
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from jwt import PyJWTError
 
+from app import auth, web_push
 from app.auth import AuthenticatedUser, get_current_user
-from app.db import get_db, get_db_session_factory
+from app.config import Settings
+from app.db import DbConnection, get_db, get_db_session_factory, parse_database_url
 from app.main import create_app
-from app.qa_realtime import qa_broker, qa_message_limiter, qa_webhook_limiter
+from app.qa_realtime import QARealtimeBroker, qa_broker, qa_message_limiter, qa_webhook_limiter
+from app.routes import push as push_routes
 from app.routes.exchanges import MAX_MESSAGES_PER_THREAD
 
 
@@ -211,6 +218,104 @@ class FakeCursor:
             self._result = [row]
             return
 
+        if normalized_sql.startswith("INSERT INTO public.push_subscriptions"):
+            uid, endpoint, p256dh, auth_secret = params
+            self.state["push_subscriptions"][endpoint] = {
+                "user_id": uid,
+                "endpoint": endpoint,
+                "p256dh": p256dh,
+                "auth": auth_secret,
+            }
+            return
+
+        if normalized_sql == "DELETE FROM public.push_subscriptions WHERE user_id = %s AND endpoint = %s":
+            uid, endpoint = params
+            existing = self.state["push_subscriptions"].get(endpoint)
+            if existing and existing["user_id"] == uid:
+                del self.state["push_subscriptions"][endpoint]
+            return
+
+        if normalized_sql == "DELETE FROM public.push_subscriptions WHERE endpoint = ANY(%s)":
+            endpoints = set(params[0])
+            for ep in endpoints:
+                self.state["push_subscriptions"].pop(ep, None)
+            return
+
+        if "FROM public.push_subscriptions WHERE user_id = ANY(%s)" in normalized_sql:
+            user_ids = set(params[0])
+            self._result = [
+                {
+                    "endpoint": sub["endpoint"],
+                    "p256dh": sub["p256dh"],
+                    "auth": sub["auth"],
+                }
+                for sub in self.state["push_subscriptions"].values()
+                if sub["user_id"] in user_ids
+            ]
+            return
+
+        if "SELECT id, giver_id FROM public.assignments WHERE exchange_id = %s AND recipient_id = %s" in normalized_sql:
+            ex_id, uid = params
+            for asgn in self.state["assignments"]:
+                if asgn["exchange_id"] == ex_id and asgn["recipient_id"] == uid:
+                    self._result = [{"id": asgn["id"], "giver_id": asgn["giver_id"]}]
+                    break
+            return
+
+        if normalized_sql == "SELECT id FROM public.thank_you_notes WHERE assignment_id = %s":
+            asgn_id = params[0]
+            for note in self.state["thank_you_notes"]:
+                if note["assignment_id"] == asgn_id:
+                    self._result = [{"id": note["id"]}]
+                    break
+            return
+
+        if normalized_sql.startswith("INSERT INTO public.thank_you_notes"):
+            ex_id, asgn_id, reaction, note = params
+            row = {
+                "id": uuid4(),
+                "exchange_id": ex_id,
+                "assignment_id": asgn_id,
+                "reaction": reaction,
+                "note": note,
+                "created_at": datetime.now(timezone.utc),
+            }
+            self.state["thank_you_notes"].append(row)
+            self._result = [row]
+            return
+
+        if "UPDATE public.exchanges SET date_reminder_sent_on = CURRENT_DATE" in normalized_sql:
+            today = date.today()
+            matched = []
+            for ex in self.state["exchanges"].values():
+                if (
+                    ex.get("exchange_date") == today
+                    and ex["status"] in ("open", "drawn")
+                    and (
+                        ex.get("date_reminder_sent_on") is None
+                        or ex.get("date_reminder_sent_on") < today
+                    )
+                ):
+                    ex["date_reminder_sent_on"] = today
+                    matched.append(
+                        {
+                            "id": ex["id"],
+                            "title": ex["title"],
+                            "organizer_id": ex["organizer_id"],
+                        }
+                    )
+            self._result = matched
+            return
+
+        if normalized_sql == "SELECT user_id FROM public.participants WHERE exchange_id = %s":
+            ex_id = params[0]
+            self._result = [
+                {"user_id": p["user_id"]}
+                for p in self.state["participants"].values()
+                if p["exchange_id"] == ex_id
+            ]
+            return
+
         raise AssertionError(f"Unhandled fake SQL: {normalized_sql}")
 
     def executemany(self, query: str, params_seq: list[tuple]) -> None:
@@ -276,6 +381,8 @@ def seeded_env() -> Generator[tuple[TestClient, dict, dict[str, AuthenticatedUse
         "exclusions": [],
         "assignments": [],
         "anonymous_messages": [],
+        "thank_you_notes": [],
+        "push_subscriptions": {},
     }
 
     p1, p2 = uuid4(), uuid4()
@@ -724,3 +831,309 @@ def test_qa_rejects_completed_exchange_and_enforces_limits(seeded_env) -> None:
     )
     assert rate_limited_hook.status_code == 429
     assert int(rate_limited_hook.headers["Retry-After"]) >= 1
+
+
+def test_push_subscriptions_qa_thank_you_and_date_reminders(
+    seeded_env,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
+    client, state, users, ex_id = seeded_env
+    pub_b64, priv_b64 = web_push.generate_vapid_keys()
+    settings = Settings(
+        vapid_public_key=pub_b64,
+        vapid_private_key=priv_b64,
+        vapid_subject="mailto:test@example.com",
+        push_cron_secret="cron-secret-123",
+    )
+    monkeypatch.setattr(push_routes, "get_settings", lambda: settings)
+    monkeypatch.setattr(web_push, "get_settings", lambda: settings)
+
+    sent_pushes: list[tuple[str, dict]] = []
+
+    def fake_send_web_push(endpoint: str, p256dh: str, auth: str, payload: dict, _settings: Settings):
+        sent_pushes.append((endpoint, payload))
+        return "sent"
+
+    monkeypatch.setattr(web_push, "send_web_push", fake_send_web_push)
+
+    # 1. VAPID public key endpoint
+    key_res = client.get("/api/push/vapid-public-key")
+    assert key_res.status_code == 200
+    assert key_res.json() == {"enabled": True, "public_key": pub_b64}
+
+    # 2. Subscribe & reject SSRF endpoint
+    auth_b64 = web_push.b64url_encode(os.urandom(16))
+    bad_sub = client.post(
+        "/api/push/subscribe",
+        json={
+            "endpoint": "https://127.0.0.1/push",
+            "keys": {"p256dh": pub_b64, "auth": auth_b64},
+        },
+    )
+    assert bad_sub.status_code == 422
+
+    # Join guest and draw names
+    users["active"]["current"] = users["guest"]
+    assert client.post("/api/invites/SNOW2026/join", json={"display_name": "Guest"}).status_code == 200
+
+    users["active"]["current"] = users["organizer"]
+    assert client.post(f"/api/exchanges/{ex_id}/draw").status_code == 200
+
+    # Subscribe organizer and the recipient/giver peers
+    alice = AuthenticatedUser(user_id="user-alice", email="alice@example.com", name="Alice")
+    for person, ep in [
+        (users["organizer"], "https://fcm.googleapis.com/fcm/send/org-device"),
+        (users["guest"], "https://fcm.googleapis.com/fcm/send/guest-device"),
+        (alice, "https://fcm.googleapis.com/fcm/send/alice-device"),
+    ]:
+        users["active"]["current"] = person
+        res = client.post(
+            "/api/push/subscribe",
+            json={"endpoint": ep, "keys": {"p256dh": pub_b64, "auth": auth_b64}},
+        )
+        assert res.status_code == 200
+
+    # 3. Q&A message triggers push only to the opposite party
+    users["active"]["current"] = users["organizer"]
+    org_asgn = next(a for a in state["assignments"] if a["giver_id"] == "user-org")
+    recipient_ep = (
+        "https://fcm.googleapis.com/fcm/send/guest-device"
+        if org_asgn["recipient_id"] == "user-guest"
+        else "https://fcm.googleapis.com/fcm/send/alice-device"
+    )
+    sent_pushes.clear()
+    msg_res = client.post(
+        f"/api/exchanges/{ex_id}/qa/messages",
+        json={
+            "assignment_id": str(org_asgn["id"]),
+            "sender_role": "santa",
+            "body": "Do you prefer tea or coffee?",
+        },
+    )
+    assert msg_res.status_code == 201
+    assert len(sent_pushes) == 1
+    assert sent_pushes[0][0] == recipient_ep
+    assert sent_pushes[0][1]["url"] == f"/exchanges/{ex_id}/qa"
+
+    # 4. Thank-you note saves once, never leaks giver_id, and pushes to the giver
+    incoming_to_org = next(a for a in state["assignments"] if a["recipient_id"] == "user-org")
+    expected_giver_ep = (
+        "https://fcm.googleapis.com/fcm/send/guest-device"
+        if incoming_to_org["giver_id"] == "user-guest"
+        else "https://fcm.googleapis.com/fcm/send/alice-device"
+    )
+    sent_pushes.clear()
+    ty_res = client.post(
+        f"/api/exchanges/{ex_id}/thank-you",
+        json={"reaction": "so_thoughtful", "note": "Loved the gift!"},
+    )
+    assert ty_res.status_code == 201
+    ty_body = ty_res.json()
+    assert ty_body["reaction"] == "so_thoughtful"
+    assert ty_body["note"] == "Loved the gift!"
+    assert "giver_id" not in ty_body
+    assert len(sent_pushes) == 1
+    assert sent_pushes[0][0] == expected_giver_ep
+    assert sent_pushes[0][1]["url"] == f"/exchanges/{ex_id}/match"
+
+    # Duplicate thank-you note rejected with 409
+    dup_ty = client.post(
+        f"/api/exchanges/{ex_id}/thank-you",
+        json={"reaction": "nailed_it", "note": ""},
+    )
+    assert dup_ty.status_code == 409
+
+    # 5. Date reminder cron endpoint verifies secret, notifies once, and deduplicates repeat run
+    state["exchanges"][ex_id]["exchange_date"] = date.today()
+    bad_cron = client.post("/api/push/run-date-reminders", headers={"X-Cron-Secret": "wrong"})
+    assert bad_cron.status_code == 403
+
+    sent_pushes.clear()
+    cron_ok = client.post(
+        "/api/push/run-date-reminders",
+        headers={"X-Cron-Secret": "cron-secret-123"},
+    )
+    assert cron_ok.status_code == 200
+    assert cron_ok.json() == {"notified": 3}
+    assert len(sent_pushes) == 3
+
+    sent_pushes.clear()
+    cron_repeat = client.post(
+        "/api/push/run-date-reminders",
+        headers={"X-Cron-Secret": "cron-secret-123"},
+    )
+    assert cron_repeat.status_code == 200
+    assert cron_repeat.json() == {"notified": 0}
+    assert len(sent_pushes) == 0
+
+    # 6. Unsubscribe removes subscription
+    unsub_res = client.post(
+        "/api/push/unsubscribe",
+        json={"endpoint": "https://fcm.googleapis.com/fcm/send/org-device"},
+    )
+    assert unsub_res.status_code == 200
+    assert "https://fcm.googleapis.com/fcm/send/org-device" not in state["push_subscriptions"]
+
+
+def test_qa_broker_cross_thread_publish_wakes_event_loop() -> None:
+    async def _run() -> dict:
+        ex_key = f"thread-test-{uuid4()}"
+        queue = qa_broker.subscribe(ex_key, "user-1")
+        worker_errors: list[BaseException] = []
+
+        def _worker() -> None:
+            try:
+                delivered = qa_broker.publish_to_users(
+                    ex_key,
+                    ("user-1",),
+                    "qa_message",
+                    {"id": "m1", "body": "hello"},
+                )
+                assert delivered == 1
+            except BaseException as exc:
+                worker_errors.append(exc)
+
+        thread = threading.Thread(target=_worker)
+        try:
+            thread.start()
+            item = await asyncio.wait_for(queue.get(), timeout=2.0)
+            thread.join(timeout=2.0)
+            assert not worker_errors
+            return item
+        finally:
+            thread.join(timeout=2.0)
+            qa_broker.unsubscribe(ex_key, "user-1", queue)
+
+    item = asyncio.run(_run())
+    assert item == {"event": "qa_message", "data": {"id": "m1", "body": "hello"}}
+
+
+def test_protected_routes_require_bearer_auth_without_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = create_app()
+    fake_conn = FakeConnection({})
+
+    @contextmanager
+    def fake_session_factory() -> Generator[FakeConnection, None, None]:
+        yield fake_conn
+
+    app.dependency_overrides[get_db] = lambda: fake_conn
+    app.dependency_overrides[get_db_session_factory] = lambda: fake_session_factory
+    client = TestClient(app)
+
+    protected_requests = [
+        ("/api/invites/SNOW2026/join", {"display_name": "Guest"}),
+        (f"/api/exchanges/{uuid4()}/draw", None),
+        (
+            f"/api/exchanges/{uuid4()}/qa/messages",
+            {"assignment_id": str(uuid4()), "sender_role": "santa", "body": "Hi"},
+        ),
+        (
+            "/api/push/subscribe",
+            {
+                "endpoint": "https://fcm.googleapis.com/fcm/send/abc123",
+                "keys": {"p256dh": "A" * 20, "auth": "B" * 16},
+            },
+        ),
+    ]
+    for path, body in protected_requests:
+        res = client.post(path, json=body) if body is not None else client.post(path)
+        assert res.status_code == 401
+        assert res.headers.get("WWW-Authenticate") == "Bearer"
+
+    class StubJwkClient:
+        def get_signing_key_from_jwt(self, token: str):
+            raise PyJWTError("Malformed token")
+
+    monkeypatch.setattr(
+        auth,
+        "get_settings",
+        lambda: Settings(neon_auth_url="https://auth.example.com/neondb/auth"),
+    )
+    monkeypatch.setattr(auth, "_get_jwk_client", lambda _url: StubJwkClient())
+
+    bad_auth = client.post(
+        f"/api/exchanges/{uuid4()}/draw",
+        headers={"Authorization": "Bearer malformed.token.value"},
+    )
+    assert bad_auth.status_code == 401
+    assert bad_auth.headers.get("WWW-Authenticate") == "Bearer"
+
+
+def test_qa_broker_connection_cap_and_queue_overflow_fallback(seeded_env) -> None:
+    broker = QARealtimeBroker(max_queue_size=2, max_queues_per_user=2)
+    q1 = broker.subscribe("ex-1", "user-1")
+    broker.subscribe("ex-1", "user-1")
+    with pytest.raises(RuntimeError):
+        broker.subscribe("ex-1", "user-1")
+
+    for i in range(1, 4):
+        broker.publish_to_users("ex-1", ("user-1",), "qa_message", {"n": i})
+
+    assert q1.get_nowait() == {"event": "qa_message", "data": {"n": 2}}
+    assert q1.get_nowait() == {"event": "sync_required", "data": {"exchange_id": "ex-1"}}
+    assert q1.empty()
+
+    client, _, _, ex_id = seeded_env
+    ex_key = str(ex_id)
+    queues = [qa_broker.subscribe(ex_key, "user-org") for _ in range(5)]
+    try:
+        res = client.get(f"/api/exchanges/{ex_id}/qa-stream")
+        assert res.status_code == 429
+    finally:
+        for q in queues:
+            qa_broker.unsubscribe(ex_key, "user-org", q)
+
+
+def test_db_url_parsing_and_transaction_rollback() -> None:
+    parsed = parse_database_url(
+        "postgresql://user:p%40ss@db.example.com:5433/neondb?sslmode=require"
+    )
+    assert parsed["user"] == "user"
+    assert parsed["password"] == "p@ss"
+    assert parsed["host"] == "db.example.com"
+    assert parsed["port"] == 5433
+    assert parsed["database"] == "neondb"
+    assert isinstance(parsed["ssl_context"], ssl.SSLContext)
+
+    no_ssl = parse_database_url(
+        "postgresql://user:pass@db.example.com/neondb?sslmode=disable"
+    )
+    assert "ssl_context" not in no_ssl
+    assert no_ssl["port"] == 5432
+
+    with pytest.raises(ValueError):
+        parse_database_url("mysql://user:pass@db.example.com/neondb")
+    with pytest.raises(ValueError):
+        parse_database_url("postgresql://user:pass@db.example.com/")
+
+    class StubRawConn:
+        def __init__(self) -> None:
+            self.autocommit = True
+            self.commits = 0
+            self.rollbacks = 0
+
+        def commit(self) -> None:
+            self.commits += 1
+
+        def rollback(self) -> None:
+            self.rollbacks += 1
+
+    raw_ok = StubRawConn()
+    conn_ok = DbConnection(raw_ok)  # type: ignore[arg-type]
+    assert raw_ok.autocommit is False
+    with conn_ok.transaction():
+        pass
+    assert raw_ok.commits == 1
+    assert raw_ok.rollbacks == 0
+
+    raw_err = StubRawConn()
+    conn_err = DbConnection(raw_err)  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="boom"):
+        with conn_err.transaction():
+            raise RuntimeError("boom")
+    assert raw_err.commits == 0
+    assert raw_err.rollbacks == 1

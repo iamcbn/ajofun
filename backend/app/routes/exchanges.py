@@ -2,9 +2,10 @@ import asyncio
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 import json
+import time
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 
 from app.auth import AuthenticatedUser, get_current_user
@@ -19,11 +20,22 @@ from app.schemas import (
     QaWebhookEventRequest,
     QaWebhookResponse,
     ResetDrawResponse,
+    ThankYouCreateRequest,
+    ThankYouResponse,
 )
+from app.web_push import notify_users_push
 
 router = APIRouter(prefix="/api/exchanges", tags=["exchanges"])
 
 MAX_MESSAGES_PER_THREAD = 200
+
+THANK_YOU_REACTION_LABELS = {
+    "nailed_it": "You nailed it",
+    "total_surprise": "Total surprise",
+    "wishlist_hit": "Right off my wishlist",
+    "made_my_day": "Made my day",
+    "so_thoughtful": "So thoughtful",
+}
 
 
 def _verify_exchange_member_or_organizer(
@@ -261,8 +273,12 @@ def reset_exchange_draw(
 def post_anonymous_qa_message(
     exchange_id: UUID,
     payload: AnonymousMessageCreateRequest,
+    background_tasks: BackgroundTasks,
     user: AuthenticatedUser = Depends(get_current_user),
     db: DbConnection = Depends(get_db),
+    db_factory: Callable[[], AbstractContextManager[DbConnection]] = Depends(
+        get_db_session_factory
+    ),
 ) -> AnonymousMessageResponse:
     """Validate, persist, and fan out an anonymous Q&A message via live SSE."""
     allowed_rate, retry_after = qa_message_limiter.check_and_record(
@@ -394,7 +410,131 @@ def post_anonymous_qa_message(
         "qa_message",
         message_payload,
     )
+    target_user_id = (
+        assignment["recipient_id"]
+        if payload.sender_role == "santa"
+        else assignment["giver_id"]
+    )
+    push_title = (
+        "New message from your Anonymous Gifter"
+        if payload.sender_role == "santa"
+        else "New reply from your Secret Match"
+    )
+    background_tasks.add_task(
+        notify_users_push,
+        db_factory,
+        [target_user_id],
+        {
+            "title": push_title,
+            "body": "Open Anonymous Q&A to read and reply.",
+            "url": f"/exchanges/{exchange_id}/qa",
+            "tag": f"qa-{exchange_id}",
+        },
+    )
     return AnonymousMessageResponse(**inserted)
+
+
+@router.post(
+    "/{exchange_id}/thank-you",
+    response_model=ThankYouResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def send_thank_you_note(
+    exchange_id: UUID,
+    payload: ThankYouCreateRequest,
+    background_tasks: BackgroundTasks,
+    user: AuthenticatedUser = Depends(get_current_user),
+    db: DbConnection = Depends(get_db),
+    db_factory: Callable[[], AbstractContextManager[DbConnection]] = Depends(
+        get_db_session_factory
+    ),
+) -> ThankYouResponse:
+    """Save a recipient's one-time thank-you note and notify their Anonymous Gifter via Web Push."""
+    with db.transaction():
+        with db.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, organizer_id, status, target_participants
+                FROM public.exchanges
+                WHERE id = %s
+                """,
+                (exchange_id,),
+            )
+            exchange = cur.fetchone()
+            if exchange is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Exchange not found.",
+                )
+            if exchange["status"] not in ("drawn", "completed"):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Thank-you notes are only available after names are drawn.",
+                )
+
+            cur.execute(
+                """
+                SELECT id, giver_id
+                FROM public.assignments
+                WHERE exchange_id = %s AND recipient_id = %s
+                """,
+                (exchange_id, user.user_id),
+            )
+            assignment = cur.fetchone()
+            if assignment is None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="No incoming gift assignment found for this exchange.",
+                )
+
+            cur.execute(
+                "SELECT id FROM public.thank_you_notes WHERE assignment_id = %s",
+                (assignment["id"],),
+            )
+            if cur.fetchone() is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="You have already sent a thank-you note for this exchange.",
+                )
+
+            cur.execute(
+                """
+                SELECT display_name, alias
+                FROM public.participants
+                WHERE exchange_id = %s AND user_id = %s
+                """,
+                (exchange_id, user.user_id),
+            )
+            participant = cur.fetchone()
+            recipient_label = (
+                (participant["display_name"] if participant else None)
+                or user.name
+                or "Your match"
+            )
+
+            cur.execute(
+                """
+                INSERT INTO public.thank_you_notes (exchange_id, assignment_id, reaction, note)
+                VALUES (%s, %s, %s, %s)
+                RETURNING id, exchange_id, assignment_id, reaction, note, created_at
+                """,
+                (exchange_id, assignment["id"], payload.reaction, payload.note),
+            )
+            inserted = cur.fetchone()
+
+    reaction_label = THANK_YOU_REACTION_LABELS.get(payload.reaction, payload.reaction)
+    background_tasks.add_task(
+        notify_users_push,
+        db_factory,
+        [assignment["giver_id"]],
+        {
+            "title": "You received a thank-you note!",
+            "body": f'{recipient_label} reacted "{reaction_label}" to your gift.',
+            "url": f"/exchanges/{exchange_id}/match",
+            "tag": f"thank-you-{exchange_id}",
+        },
+    )
+    return ThankYouResponse(**inserted)
 
 
 @router.post("/{exchange_id}/qa-webhook", response_model=QaWebhookResponse)
@@ -477,9 +617,12 @@ async def stream_qa_events(
     ),
 ) -> StreamingResponse:
     """Authenticated Server-Sent Events (SSE) stream so Anonymous Q&A updates live."""
-    with db_factory() as db:
-        with db.cursor() as cur:
-            _verify_exchange_member_or_organizer(cur, exchange_id, user.user_id)
+    def _verify_access() -> None:
+        with db_factory() as db:
+            with db.cursor() as cur:
+                _verify_exchange_member_or_organizer(cur, exchange_id, user.user_id)
+
+    await asyncio.to_thread(_verify_access)
 
     key = str(exchange_id)
     try:
@@ -502,11 +645,7 @@ async def stream_qa_events(
                 except asyncio.TimeoutError:
                     if await request.is_disconnected():
                         break
-                    try:
-                        with db_factory() as db:
-                            with db.cursor() as cur:
-                                _verify_exchange_member_or_organizer(cur, exchange_id, user.user_id)
-                    except HTTPException:
+                    if user.exp is not None and time.time() >= user.exp:
                         break
                     yield ": keep-alive\n\n"
         finally:

@@ -33,6 +33,7 @@ def parse_database_url(url: str) -> dict[str, Any]:
         "host": host,
         "port": parsed.port or 5432,
         "database": database,
+        "timeout": 15,
     }
     if sslmode != "disable":
         kwargs["ssl_context"] = ssl.create_default_context()

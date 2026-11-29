@@ -1,3 +1,4 @@
+import asyncio
 from asyncio import Queue, QueueEmpty, QueueFull
 from collections import defaultdict, deque
 from collections.abc import Iterable
@@ -51,13 +52,19 @@ class QARealtimeBroker:
         self._subscribers: dict[str, dict[str, set[Queue[dict[str, Any]]]]] = defaultdict(
             lambda: defaultdict(set)
         )
+        self._queue_loops: dict[Queue[dict[str, Any]], asyncio.AbstractEventLoop | None] = {}
 
     def subscribe(self, exchange_id: str, user_id: str) -> Queue[dict[str, Any]]:
         user_queues = self._subscribers[exchange_id][user_id]
         if len(user_queues) >= self._max_queues_per_user:
             raise RuntimeError("Concurrent SSE connection limit exceeded for user.")
+        try:
+            loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
         queue: Queue[dict[str, Any]] = Queue(maxsize=self._max_queue_size)
         user_queues.add(queue)
+        self._queue_loops[queue] = loop
         return queue
 
     def unsubscribe(
@@ -66,6 +73,7 @@ class QARealtimeBroker:
         user_id: str,
         queue: Queue[dict[str, Any]],
     ) -> None:
+        self._queue_loops.pop(queue, None)
         exchange_map = self._subscribers.get(exchange_id)
         if not exchange_map:
             return
@@ -102,6 +110,30 @@ class QARealtimeBroker:
             except QueueFull:
                 return False
 
+    def _dispatch(
+        self,
+        queue: Queue[dict[str, Any]],
+        exchange_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+    ) -> bool:
+        loop = self._queue_loops.get(queue)
+        if loop is not None and not loop.is_closed():
+            try:
+                current = asyncio.get_running_loop()
+            except RuntimeError:
+                current = None
+            if current is not loop:
+                try:
+                    # Sync FastAPI routes publish from worker threads; schedule onto the subscriber's loop for immediate selector wakeup.
+                    loop.call_soon_threadsafe(
+                        self._enqueue, queue, exchange_id, event_type, payload
+                    )
+                    return True
+                except RuntimeError:
+                    return False
+        return self._enqueue(queue, exchange_id, event_type, payload)
+
     def publish_to_users(
         self,
         exchange_id: str,
@@ -115,7 +147,7 @@ class QARealtimeBroker:
         delivered = 0
         for uid in set(user_ids):
             for queue in list(exchange_map.get(uid, set())):
-                if self._enqueue(queue, exchange_id, event_type, payload):
+                if self._dispatch(queue, exchange_id, event_type, payload):
                     delivered += 1
         return delivered
 
@@ -131,7 +163,7 @@ class QARealtimeBroker:
         delivered = 0
         for queues in list(exchange_map.values()):
             for queue in list(queues):
-                if self._enqueue(queue, exchange_id, event_type, payload):
+                if self._dispatch(queue, exchange_id, event_type, payload):
                     delivered += 1
         return delivered
 

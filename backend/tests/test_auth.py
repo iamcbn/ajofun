@@ -54,6 +54,7 @@ def test_verify_neon_jwt_accepts_valid_token(eddsa_auth_env) -> None:
     assert user.user_id == "user-123"
     assert user.email == "joiner@example.com"
     assert user.name == "Joiner"
+    assert isinstance(user.exp, int) and user.exp > int(time.time())
 
 
 def test_verify_neon_jwt_accepts_clock_skew_within_leeway(eddsa_auth_env) -> None:

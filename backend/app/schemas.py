@@ -120,3 +120,47 @@ class QaWebhookEventRequest(BaseModel):
 class QaWebhookResponse(BaseModel):
     status: str
     delivered: int
+
+
+class PushSubscriptionKeys(BaseModel):
+    p256dh: str = Field(min_length=16, max_length=256)
+    auth: str = Field(min_length=8, max_length=128)
+
+
+class PushSubscribeRequest(BaseModel):
+    endpoint: str = Field(min_length=10, max_length=2048)
+    keys: PushSubscriptionKeys
+
+
+class PushUnsubscribeRequest(BaseModel):
+    endpoint: str = Field(min_length=10, max_length=2048)
+
+
+class VapidPublicKeyResponse(BaseModel):
+    enabled: bool
+    public_key: str | None = None
+
+
+class ThankYouCreateRequest(BaseModel):
+    reaction: Literal[
+        "nailed_it",
+        "total_surprise",
+        "wishlist_hit",
+        "made_my_day",
+        "so_thoughtful",
+    ]
+    note: str = Field(default="", max_length=200)
+
+    @field_validator("note")
+    @classmethod
+    def clean_note(cls, value: str) -> str:
+        return value.strip()
+
+
+class ThankYouResponse(BaseModel):
+    id: UUID
+    exchange_id: UUID
+    assignment_id: UUID
+    reaction: str
+    note: str
+    created_at: datetime

@@ -1,19 +1,44 @@
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
-from app.db import close_db_pool, init_db_pool
+from app.db import close_db_pool, get_db_session_factory, init_db_pool
 from app.routes.exchanges import router as exchanges_router
 from app.routes.invites import router as invites_router
+from app.routes.push import router as push_router
+from app.web_push import dispatch_exchange_date_reminders
+
+
+async def _run_date_reminder_loop() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(
+                dispatch_exchange_date_reminders,
+                get_db_session_factory(),
+            )
+        except Exception:
+            pass
+        await asyncio.sleep(900)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db_pool()
-    yield
-    close_db_pool()
+    settings = get_settings()
+    reminder_task: asyncio.Task[None] | None = None
+    if settings.web_push_enabled and settings.database_url.strip():
+        reminder_task = asyncio.create_task(_run_date_reminder_loop())
+    try:
+        yield
+    finally:
+        if reminder_task is not None:
+            reminder_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await reminder_task
+        close_db_pool()
 
 
 def create_app() -> FastAPI:
@@ -39,6 +64,7 @@ def create_app() -> FastAPI:
 
     app.include_router(invites_router)
     app.include_router(exchanges_router)
+    app.include_router(push_router)
     return app
 
 
