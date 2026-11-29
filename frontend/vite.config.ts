@@ -1,5 +1,39 @@
-import { defineConfig, loadEnv, type ProxyOptions } from 'vite';
+import { defineConfig, loadEnv, type Plugin, type ProxyOptions } from 'vite';
 import react from '@vitejs/plugin-react';
+
+function createPreconnectPlugin(rawDataApiUrl: string): Plugin {
+  const trimmed = rawDataApiUrl.trim();
+  let origin: string | null = null;
+  if (trimmed) {
+    try {
+      const parsed = new URL(trimmed);
+      const isLoopback =
+        parsed.hostname === 'localhost' ||
+        parsed.hostname === '127.0.0.1' ||
+        parsed.hostname === '[::1]' ||
+        parsed.hostname === '::1';
+      if (parsed.protocol === 'https:' && !isLoopback) {
+        origin = parsed.origin;
+      }
+    } catch {
+      // Ignore malformed env values
+    }
+  }
+
+  return {
+    name: 'ajofun-preconnect-data-api',
+    transformIndexHtml() {
+      if (!origin) return [];
+      return [
+        {
+          tag: 'link',
+          attrs: { rel: 'preconnect', href: origin, crossorigin: '' },
+          injectTo: 'head',
+        },
+      ];
+    },
+  };
+}
 
 function rewriteSetCookieForFirstParty(cookie: string): string {
   const parts = cookie
@@ -73,7 +107,7 @@ export default defineConfig(({ mode }) => {
   const proxy = createProxyConfig(env.NEON_AUTH_URL || env.VITE_NEON_AUTH_URL || '');
 
   return {
-    plugins: [react()],
+    plugins: [react(), createPreconnectPlugin(env.VITE_NEON_DATA_API_URL || '')],
     define: {
       __LOCAL_DEBUG__: JSON.stringify(mode === 'debug'),
     },

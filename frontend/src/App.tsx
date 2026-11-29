@@ -1,19 +1,20 @@
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
+import { ExchangePageSkeleton } from './components/LoadingPlaceholders';
 import { AuthProvider } from './hooks/useAuth';
 import { AuthPage } from './pages/AuthPage';
-import { ExchangeLayout } from './pages/ExchangeLayout';
-import { ExchangeMatchPage } from './pages/ExchangeMatchPage';
-import { ExchangePage } from './pages/ExchangePage';
-import { ExchangeQAPage } from './pages/ExchangeQAPage';
 import { HomePage } from './pages/HomePage';
 import { JoinPage } from './pages/JoinPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
 import { ResetPasswordPage } from './pages/ResetPasswordPage';
 import { TermsOfUsePage } from './pages/TermsOfUsePage';
+
+const ExchangeRoutes = lazy(() =>
+  import('./pages/ExchangeRoutes').then((m) => ({ default: m.ExchangeRoutes })),
+);
 
 function ScrollToTop() {
   const { pathname, hash } = useLocation();
@@ -40,11 +41,14 @@ export function App() {
               <Route path="/reset-password" element={<ResetPasswordPage />} />
               <Route path="/auth/reset-password" element={<ResetPasswordPage />} />
               <Route path="/join/:code" element={<JoinPage />} />
-              <Route path="/exchanges/:id" element={<ExchangeLayout />}>
-                <Route index element={<ExchangePage />} />
-                <Route path="match" element={<ExchangeMatchPage />} />
-                <Route path="qa" element={<ExchangeQAPage />} />
-              </Route>
+              <Route
+                path="/exchanges/:id/*"
+                element={
+                  <Suspense fallback={<ExchangePageSkeleton />}>
+                    <ExchangeRoutes />
+                  </Suspense>
+                }
+              />
               <Route path="/privacy" element={<PrivacyPolicyPage />} />
               <Route path="/terms" element={<TermsOfUsePage />} />
               <Route path="*" element={<NotFoundPage />} />

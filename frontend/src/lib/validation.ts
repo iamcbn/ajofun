@@ -1,3 +1,76 @@
+import type { ThankYouReaction } from '../types/database';
+
+export const THANK_YOU_NOTE_MAX_LENGTH = 200;
+
+export const THANK_YOU_REACTIONS: ReadonlyArray<{
+  value: ThankYouReaction;
+  label: string;
+}> = [
+  { value: 'so_thoughtful', label: 'So thoughtful' },
+  { value: 'nailed_it', label: 'You nailed it' },
+  { value: 'total_surprise', label: 'Total surprise' },
+  { value: 'wishlist_hit', label: 'Right off my wishlist' },
+  { value: 'made_my_day', label: 'Made my day' },
+];
+
+const VALID_THANK_YOU_REACTIONS = new Set<string>(
+  THANK_YOU_REACTIONS.map((item) => item.value),
+);
+
+/**
+ * Validates and normalizes a thank-you reaction and optional short note.
+ */
+export function validateThankYouInput(
+  reaction: string,
+  note: string,
+): { reaction: ThankYouReaction; note: string } {
+  const cleanReaction = reaction.trim();
+  if (!VALID_THANK_YOU_REACTIONS.has(cleanReaction)) {
+    throw new Error('Pick a positive reaction before sending your thank-you.');
+  }
+  const cleanNote = note.trim();
+  if (cleanNote.length > THANK_YOU_NOTE_MAX_LENGTH) {
+    throw new Error(`Note must be ${THANK_YOU_NOTE_MAX_LENGTH} characters or fewer.`);
+  }
+  return {
+    reaction: cleanReaction as ThankYouReaction,
+    note: cleanNote,
+  };
+}
+
+/**
+ * Converts a URL-safe base64 VAPID key string into a Uint8Array for PushManager.subscribe.
+ */
+export function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
+  const cleaned = base64String.trim();
+  const padding = '='.repeat((4 - (cleaned.length % 4)) % 4);
+  const base64 = (cleaned + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(base64);
+  const buffer = new ArrayBuffer(raw.length);
+  const output = new Uint8Array(buffer);
+  for (let i = 0; i < raw.length; i += 1) {
+    output[i] = raw.charCodeAt(i);
+  }
+  return output;
+}
+
+/**
+ * Detects iPhone/iPad/iPod and touch-enabled iPadOS Safari devices.
+ */
+export function isIosDevice(userAgent: string, maxTouchPoints = 0): boolean {
+  if (/iPad|iPhone|iPod/i.test(userAgent)) {
+    return true;
+  }
+  return /Macintosh/i.test(userAgent) && maxTouchPoints > 1;
+}
+
+/**
+ * Detects Android browsers from User-Agent.
+ */
+export function isAndroidDevice(userAgent: string): boolean {
+  return /\bAndroid\b/i.test(userAgent);
+}
+
 /**
  * Sanitizes a post-auth redirect target to prevent open redirects.
  * Allows only relative in-app paths starting with a single '/' and no control chars.

@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { CreateExchangeModal } from '../components/CreateExchangeModal';
 import {
   ArrowRightIcon,
   CalendarIcon,
@@ -16,9 +15,16 @@ import {
 } from '../components/LoadingPlaceholders';
 import { HowItWorksStageshow } from '../components/stageshow/HowItWorksStageshow';
 import { useAuth } from '../hooks/useAuth';
+import { warmUpBackend } from '../lib/api';
 import { isNeonConfigured, neonDataApi } from '../lib/neon';
 import { formatBudget, formatExchangeDate } from '../lib/validation';
 import type { Assignment, Exchange } from '../types/database';
+
+const CreateExchangeModal = lazy(() =>
+  import('../components/CreateExchangeModal').then((m) => ({
+    default: m.CreateExchangeModal,
+  })),
+);
 
 export function HomePage() {
   const { user, loading: authLoading } = useAuth();
@@ -70,6 +76,12 @@ export function HomePage() {
       void loadExchanges();
     }
   }, [authLoading, loadExchanges]);
+
+  useEffect(() => {
+    if (!authLoading && user) {
+      warmUpBackend();
+    }
+  }, [authLoading, user]);
 
   const handleStartExchange = () => {
     if (!user) {
@@ -356,14 +368,18 @@ export function HomePage() {
         <HomeHowItWorksSection onStartExchange={handleStartExchange} />
       )}
 
-      <CreateExchangeModal
-        open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        onCreated={(exchangeId) => {
-          setModalOpen(false);
-          navigate(`/exchanges/${exchangeId}`);
-        }}
-      />
+      {modalOpen && (
+        <Suspense fallback={null}>
+          <CreateExchangeModal
+            open={modalOpen}
+            onClose={() => setModalOpen(false)}
+            onCreated={(exchangeId) => {
+              setModalOpen(false);
+              navigate(`/exchanges/${exchangeId}`);
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

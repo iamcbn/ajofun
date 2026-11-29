@@ -19,6 +19,7 @@ import {
 import { ExchangePageSkeleton, useDebugLoadingPreview } from '../components/LoadingPlaceholders';
 import { useAuth } from '../hooks/useAuth';
 import { useExchange, type LiveConnectionStatus, type WishlistUpdateInput } from '../hooks/useExchange';
+import { warmUpBackend } from '../lib/api';
 import { formatBudget, formatExchangeDate } from '../lib/validation';
 import type {
   AnonymousMessage,
@@ -27,6 +28,8 @@ import type {
   Exchange,
   Exclusion,
   Participant,
+  ThankYouNote,
+  ThankYouReaction,
   UserProfile,
 } from '../types/database';
 
@@ -40,6 +43,8 @@ export interface ExchangeOutletContext {
   outgoingMessages: AnonymousMessage[];
   incomingMessages: AnonymousMessage[];
   incomingAssignmentId: string | null;
+  receivedThankYou: ThankYouNote | null;
+  sentThankYou: ThankYouNote | null;
   refreshing: boolean;
   liveStatus: LiveConnectionStatus;
   user: UserProfile;
@@ -66,6 +71,7 @@ export interface ExchangeOutletContext {
     senderRole: AnonymousSenderRole,
     body: string,
   ) => Promise<void>;
+  sendThankYouNote: (reaction: ThankYouReaction, note: string) => Promise<void>;
 }
 
 export function useExchangeOutlet(): ExchangeOutletContext {
@@ -90,6 +96,8 @@ export function ExchangeLayout() {
     outgoingMessages,
     incomingMessages,
     incomingAssignmentId,
+    receivedThankYou,
+    sentThankYou,
     loading,
     refreshing,
     error,
@@ -101,6 +109,7 @@ export function ExchangeLayout() {
     removeExclusion,
     unsealAssignment,
     sendAnonymousMessage,
+    sendThankYouNote,
   } = useExchange(id);
 
   useEffect(() => {
@@ -108,6 +117,12 @@ export function ExchangeLayout() {
       navigate(`/auth?redirect=${encodeURIComponent(location.pathname)}`, { replace: true });
     }
   }, [authLoading, id, location.pathname, navigate, user]);
+
+  useEffect(() => {
+    if (!authLoading && user) {
+      warmUpBackend();
+    }
+  }, [authLoading, user]);
 
   const isOrganizer = Boolean(exchange && user && exchange.organizer_id === user.id);
   const isDrawn = exchange?.status === 'drawn' || exchange?.status === 'completed';
@@ -135,6 +150,8 @@ export function ExchangeLayout() {
       outgoingMessages,
       incomingMessages,
       incomingAssignmentId,
+      receivedThankYou,
+      sentThankYou,
       refreshing,
       liveStatus,
       user,
@@ -153,6 +170,7 @@ export function ExchangeLayout() {
       removeExclusion,
       unsealAssignment,
       sendAnonymousMessage,
+      sendThankYouNote,
     };
   }, [
     addExclusion,
@@ -171,11 +189,14 @@ export function ExchangeLayout() {
     myParticipant,
     outgoingMessages,
     participants,
+    receivedThankYou,
     recipient,
     refreshing,
     reload,
     removeExclusion,
     sendAnonymousMessage,
+    sendThankYouNote,
+    sentThankYou,
     spotsRemaining,
     targetCount,
     unsealAssignment,

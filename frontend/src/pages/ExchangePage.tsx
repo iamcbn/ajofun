@@ -13,6 +13,7 @@ import {
 } from '../components/Icons';
 import { InviteShareCard } from '../components/InviteShareCard';
 import { ExchangeWaitingBanner } from '../components/LoadingPlaceholders';
+import { SendThankYouCard } from '../components/ThankYouCard';
 import { WishlistForm } from '../components/WishlistForm';
 import { resetDraw, triggerDraw, withFreshTokenRetry } from '../lib/api';
 import { validateExternalUrl } from '../lib/validation';
@@ -36,6 +37,7 @@ export function ExchangePage() {
     myAssignment,
     outgoingMessages,
     incomingMessages,
+    sentThankYou,
     liveStatus,
     user,
     isOrganizer,
@@ -51,6 +53,7 @@ export function ExchangePage() {
     updateTargetParticipants,
     addExclusion,
     removeExclusion,
+    sendThankYouNote,
   } = useExchangeOutlet();
 
   const wishlistSectionRef = useRef<HTMLElement>(null);
@@ -440,6 +443,14 @@ export function ExchangePage() {
             </div>
           )}
         </section>
+      )}
+
+      {isDrawn && myParticipant && (
+        <SendThankYouCard
+          displayName={myParticipant.display_name}
+          sentThankYou={sentThankYou}
+          onSend={sendThankYouNote}
+        />
       )}
 
       {canEditWishlist && (myParticipant || !isDrawn) && (

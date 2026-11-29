@@ -1,6 +1,8 @@
 import { Link } from 'react-router-dom';
 import { ArrowRightIcon } from '../components/Icons';
 import { RevealCard } from '../components/RevealCard';
+import { ReceivedThankYouCard } from '../components/ThankYouCard';
+import { formatParticipantName } from '../lib/validation';
 import { useExchangeOutlet } from './ExchangeLayout';
 
 export function ExchangeMatchPage() {
@@ -9,6 +11,7 @@ export function ExchangeMatchPage() {
     isDrawn,
     myAssignment,
     recipient,
+    receivedThankYou,
     unsealAssignment,
   } = useExchangeOutlet();
 
@@ -58,6 +61,13 @@ export function ExchangeMatchPage() {
         assignment={myAssignment}
         recipient={recipient}
         onUnseal={unsealAssignment}
+      />
+
+      <ReceivedThankYouCard
+        thankYou={receivedThankYou}
+        recipientName={
+          recipient ? formatParticipantName(recipient.display_name, recipient.alias) : 'Your match'
+        }
       />
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline bg-surface-subtle/45 px-4 py-3 text-xs">

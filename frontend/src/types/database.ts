@@ -62,6 +62,22 @@ export interface AnonymousMessage {
   created_at: string;
 }
 
+export type ThankYouReaction =
+  | 'nailed_it'
+  | 'total_surprise'
+  | 'wishlist_hit'
+  | 'made_my_day'
+  | 'so_thoughtful';
+
+export interface ThankYouNote {
+  id: string;
+  exchange_id: string;
+  assignment_id: string;
+  reaction: ThankYouReaction;
+  note: string;
+  created_at: string;
+}
+
 export interface InvitePreview {
   exchange_id: string;
   title: string;

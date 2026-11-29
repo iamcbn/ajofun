@@ -9,10 +9,16 @@ import type {
   JoinExchangeResponse,
   Participant,
   ResetDrawResponse,
+  ThankYouNote,
   UserProfile,
   WishlistItem,
 } from '../types/database';
-import { detectIdentityLeak, sanitizeRedirectPath, validateExternalUrl } from './validation';
+import {
+  detectIdentityLeak,
+  sanitizeRedirectPath,
+  validateExternalUrl,
+  validateThankYouInput,
+} from './validation';
 
 const STORAGE_KEY = 'ajofun-local-debug-v1';
 
@@ -75,6 +81,7 @@ interface LocalDebugState {
   exclusions: Exclusion[];
   assignments: Assignment[];
   anonymous_messages: AnonymousMessage[];
+  thank_you_notes: ThankYouNote[];
 }
 
 export interface LocalDebugSnapshot {
@@ -369,6 +376,7 @@ function createSeedState(): LocalDebugState {
         created_at: '2026-11-21T10:05:00.000Z',
       },
     ],
+    thank_you_notes: [],
   };
 }
 
@@ -549,6 +557,19 @@ function loadState(): LocalDebugState {
               typeof m.body === 'string',
           );
 
+          const thank_you_notes: ThankYouNote[] = Array.isArray(parsed.thank_you_notes)
+            ? parsed.thank_you_notes.filter(
+                (t): t is ThankYouNote =>
+                  Boolean(t) &&
+                  typeof t === 'object' &&
+                  typeof t.id === 'string' &&
+                  typeof t.exchange_id === 'string' &&
+                  typeof t.assignment_id === 'string' &&
+                  typeof t.reaction === 'string' &&
+                  typeof t.note === 'string',
+              )
+            : [];
+
           const currentUserId =
             typeof parsed.currentUserId === 'string' &&
             users.some((u) => u.id === parsed.currentUserId)
@@ -565,6 +586,7 @@ function loadState(): LocalDebugState {
             exclusions,
             assignments,
             anonymous_messages,
+            thank_you_notes,
           };
         }
       }
@@ -1115,6 +1137,15 @@ export async function debugSelect<T>(
         ),
       );
       break;
+    case 'thank_you_notes':
+      rows = state.thank_you_notes.filter((note) =>
+        state.assignments.some(
+          (asgn) =>
+            asgn.id === note.assignment_id &&
+            (asgn.giver_id === uid || asgn.recipient_id === uid),
+        ),
+      );
+      break;
     default:
       throw new LocalDebugError(`Unknown table: ${table}`, 404);
   }
@@ -1358,6 +1389,53 @@ export async function debugInsert<T>(
       break;
     }
 
+    case 'thank_you_notes': {
+      for (const item of items) {
+        const exchangeId = String(item.exchange_id ?? '');
+        const targetExchange = state.exchanges.find((ex) => ex.id === exchangeId);
+        if (
+          !targetExchange ||
+          (targetExchange.status !== 'drawn' && targetExchange.status !== 'completed')
+        ) {
+          throw new LocalDebugError('Thank-you notes are only available after names are drawn.', 403);
+        }
+        const incomingAssignment = state.assignments.find(
+          (a) => a.exchange_id === exchangeId && a.recipient_id === uid,
+        );
+        if (!incomingAssignment) {
+          throw new LocalDebugError('No incoming gift assignment found for this exchange.', 403);
+        }
+        if (state.thank_you_notes.some((t) => t.assignment_id === incomingAssignment.id)) {
+          throw new LocalDebugError('You have already sent a thank-you note for this exchange.', 409);
+        }
+
+        let validated: ReturnType<typeof validateThankYouInput>;
+        try {
+          validated = validateThankYouInput(
+            String(item.reaction ?? ''),
+            String(item.note ?? ''),
+          );
+        } catch (err) {
+          throw new LocalDebugError(
+            err instanceof Error ? err.message : 'Invalid thank-you note.',
+            400,
+          );
+        }
+
+        const row: ThankYouNote = {
+          id: generateUuid(),
+          exchange_id: exchangeId,
+          assignment_id: incomingAssignment.id,
+          reaction: validated.reaction,
+          note: validated.note,
+          created_at: nowIso,
+        };
+        state.thank_you_notes.push(row);
+        createdRows.push(row);
+      }
+      break;
+    }
+
     default:
       throw new LocalDebugError(`Insert not permitted on table: ${table}`, 403);
   }
@@ -1531,6 +1609,9 @@ export async function debugRemove(table: string, eq: Record<string, string>): Pr
         state.anonymous_messages = state.anonymous_messages.filter(
           (m) => !removedExchangeIds.has(m.exchange_id),
         );
+        state.thank_you_notes = state.thank_you_notes.filter(
+          (t) => !removedExchangeIds.has(t.exchange_id),
+        );
       }
       break;
     }
@@ -1582,6 +1663,14 @@ export async function debugJoinExchangeByCode(
 
   const state = loadState();
   const uid = requireCurrentUser(state);
+  const accountUser = state.users.find((u) => u.id === uid);
+  if (!accountUser?.emailVerified) {
+    throw new LocalDebugError(
+      'Email verification is required to join an exchange.',
+      403,
+      'EMAIL_NOT_VERIFIED',
+    );
+  }
 
   const exchange = state.exchanges.find((ex) => ex.invite_code.toUpperCase() === normalized);
   if (!exchange) {
@@ -1618,7 +1707,6 @@ export async function debugJoinExchangeByCode(
     }
   }
 
-  const accountUser = state.users.find((u) => u.id === uid);
   const accountName = (accountUser?.name ?? '').trim();
   const displayName = accountName || payload.display_name.trim();
   if (!displayName) {
@@ -1762,6 +1850,9 @@ export async function debugResetDraw(exchangeId: string): Promise<ResetDrawRespo
 
   state.anonymous_messages = state.anonymous_messages.filter(
     (msg) => msg.exchange_id !== exchangeId,
+  );
+  state.thank_you_notes = state.thank_you_notes.filter(
+    (note) => note.exchange_id !== exchangeId,
   );
   state.assignments = state.assignments.filter((asgn) => asgn.exchange_id !== exchangeId);
   exchange.status = 'open';

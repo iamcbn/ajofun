@@ -46,6 +46,8 @@ const SESSION_VERIFIER_PARAM = 'neon_auth_session_verifier';
 let cachedJwt: string | null = null;
 let cachedJwtExpMs: number | null = null;
 let pendingVerifierExchange: Promise<UserProfile | null> | null = null;
+let pendingJwtPromise: Promise<string | null> | null = null;
+let jwtGeneration = 0;
 
 function isJwtString(value: unknown): value is string {
   return typeof value === 'string' && value.split('.').length === 3 && value.length > 20;
@@ -74,6 +76,12 @@ function setCachedJwt(token: string | null): void {
   }
   cachedJwt = token;
   cachedJwtExpMs = extractJwtExpMs(token);
+}
+
+function invalidateSessionJwt(): void {
+  jwtGeneration += 1;
+  pendingJwtPromise = null;
+  setCachedJwt(null);
 }
 
 function captureJwtFromResponse(response: Response, bodyToken?: unknown): string | null {
@@ -216,7 +224,7 @@ export const neonAuth = {
 
     const verifier = consumeSessionVerifierFromUrl();
     if (verifier) {
-      setCachedJwt(null);
+      invalidateSessionJwt();
       pendingVerifierExchange = (async () => {
         try {
           const response = await fetch(
@@ -284,40 +292,63 @@ export const neonAuth = {
       return cachedJwt;
     }
 
+    if (pendingJwtPromise) {
+      return pendingJwtPromise;
+    }
+
     if (forceRefresh) {
       setCachedJwt(null);
     }
 
-    try {
-      const tokenRes = await fetch(`${NEON_AUTH_URL}/token`, {
+    const gen = jwtGeneration;
+    const request = (async (): Promise<string | null> => {
+      try {
+        const tokenRes = await fetch(`${NEON_AUTH_URL}/token`, {
+          method: 'GET',
+          credentials: 'include',
+        });
+        if (tokenRes.ok) {
+          const tokenPayload = await parseJsonSafely<BetterAuthResponsePayload>(tokenRes);
+          if (gen !== jwtGeneration) {
+            return null;
+          }
+          const captured = captureJwtFromResponse(tokenRes, tokenPayload?.token);
+          if (captured) {
+            return captured;
+          }
+        }
+      } catch {
+        // Fall through to get-session header fallback
+      }
+
+      const sessionRes = await fetch(`${NEON_AUTH_URL}/get-session`, {
         method: 'GET',
         credentials: 'include',
       });
-      if (tokenRes.ok) {
-        const tokenPayload = await parseJsonSafely<BetterAuthResponsePayload>(tokenRes);
-        const captured = captureJwtFromResponse(tokenRes, tokenPayload?.token);
-        if (captured) {
-          return captured;
-        }
+      if (gen !== jwtGeneration) {
+        return null;
       }
-    } catch {
-      // Fall through to get-session header fallback
-    }
-
-    const sessionRes = await fetch(`${NEON_AUTH_URL}/get-session`, {
-      method: 'GET',
-      credentials: 'include',
+      if (!sessionRes.ok) {
+        setCachedJwt(null);
+        return null;
+      }
+      const sessionPayload = await parseJsonSafely<BetterAuthResponsePayload>(sessionRes);
+      if (gen !== jwtGeneration) {
+        return null;
+      }
+      const captured = captureJwtFromResponse(
+        sessionRes,
+        sessionPayload?.token ?? sessionPayload?.session?.token,
+      );
+      return captured;
+    })().finally(() => {
+      if (pendingJwtPromise === request) {
+        pendingJwtPromise = null;
+      }
     });
-    if (!sessionRes.ok) {
-      setCachedJwt(null);
-      return null;
-    }
-    const sessionPayload = await parseJsonSafely<BetterAuthResponsePayload>(sessionRes);
-    const captured = captureJwtFromResponse(
-      sessionRes,
-      sessionPayload?.token ?? sessionPayload?.session?.token,
-    );
-    return captured;
+
+    pendingJwtPromise = request;
+    return request;
   },
 
   async signUpWithEmail(
@@ -343,7 +374,7 @@ export const neonAuth = {
         typeof payload?.code === 'string' ? payload.code : undefined,
       );
     }
-    setCachedJwt(null);
+    invalidateSessionJwt();
     const token = captureJwtFromResponse(response, payload?.token ?? payload?.session?.token);
     if (!payload?.user?.id || !payload.user.email) {
       throw new Error('Account created, but session details were missing.');
@@ -380,7 +411,7 @@ export const neonAuth = {
         typeof payload?.code === 'string' ? payload.code : undefined,
       );
     }
-    setCachedJwt(null);
+    invalidateSessionJwt();
     captureJwtFromResponse(response, payload?.token ?? payload?.session?.token);
     if (!payload?.user?.id || !payload.user.email) {
       throw new Error('Signed in, but session details were missing.');
@@ -440,7 +471,7 @@ export const neonAuth = {
         typeof payload?.code === 'string' ? payload.code : undefined,
       );
     }
-    setCachedJwt(null);
+    invalidateSessionJwt();
     captureJwtFromResponse(response, payload?.token ?? payload?.session?.token);
     const sessionUser = await fetchCurrentSession(authUrl);
     if (sessionUser) {
@@ -504,7 +535,7 @@ export const neonAuth = {
         typeof payload?.code === 'string' ? payload.code : undefined,
       );
     }
-    setCachedJwt(null);
+    invalidateSessionJwt();
   },
 
   async resetPasswordWithToken(token: string, newPassword: string): Promise<void> {
@@ -529,7 +560,7 @@ export const neonAuth = {
         typeof payload?.code === 'string' ? payload.code : undefined,
       );
     }
-    setCachedJwt(null);
+    invalidateSessionJwt();
   },
 
   async signInWithGoogle(redirectPath: string): Promise<void> {
@@ -561,7 +592,7 @@ export const neonAuth = {
   },
 
   async signOut(): Promise<void> {
-    setCachedJwt(null);
+    invalidateSessionJwt();
     if (__LOCAL_DEBUG__) {
       return debugSignOut();
     }
@@ -636,7 +667,8 @@ async function dataApiRequest<T>(
 
   let response = await executeWithToken(jwt);
   if (response.status === 401) {
-    const refreshed = await neonAuth.getJwt(true);
+    const refreshed =
+      cachedJwt && cachedJwt !== jwt ? cachedJwt : await neonAuth.getJwt(true);
     if (refreshed) {
       jwt = refreshed;
       response = await executeWithToken(jwt);

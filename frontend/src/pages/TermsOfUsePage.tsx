@@ -98,7 +98,23 @@ export function TermsOfUsePage() {
 
       <section className="space-y-3 text-sm leading-relaxed text-ink-muted">
         <h2 className="font-display text-xl font-semibold text-ink">
-          6. Modifications &amp; Community Governance
+          6. Push Notifications &amp; Home Screen App
+        </h2>
+        <p>
+          Àjọfún offers optional browser push notifications for exchange-day reminders, new
+          Anonymous Q&amp;A messages, and received thank-you notes. You can enable or turn off push
+          notifications at any time from the header Alerts button or your browser settings. For
+          quick full-screen access on mobile, both Android and iOS users can add Àjọfún to their
+          Home Screen (via <strong className="font-medium text-ink">Install / Add to Home screen</strong>{' '}
+          on Android or <strong className="font-medium text-ink">Share &rarr; Add to Home Screen</strong>{' '}
+          on iPhone/iPad). On iOS and iPadOS Safari, adding Àjọfún to your Home Screen and opening
+          it from there is required before push notifications can be enabled.
+        </p>
+      </section>
+
+      <section className="space-y-3 text-sm leading-relaxed text-ink-muted">
+        <h2 className="font-display text-xl font-semibold text-ink">
+          7. Modifications &amp; Community Governance
         </h2>
         <p>
           As an open-source project, Àjọfún may be improved or updated over time by its

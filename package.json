@@ -2,7 +2,8 @@
   "name": "ajofun-app",
   "private": true,
   "scripts": {
-    "build": "npm --prefix frontend install && npm --prefix frontend run build"
+    "build": "npm --prefix frontend install && npm --prefix frontend run build",
+    "test": "npm --prefix frontend test"
   },
   "dependencies": {
     "@neon/config": "^1.14.6",

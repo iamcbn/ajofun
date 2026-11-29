@@ -5,6 +5,8 @@ import type {
   InvitePreview,
   JoinExchangeResponse,
   ResetDrawResponse,
+  ThankYouNote,
+  ThankYouReaction,
   WishlistItem,
 } from '../types/database';
 import {
@@ -50,6 +52,26 @@ function resolveApiBaseUrl(): string {
 }
 
 export const API_BASE_URL = resolveApiBaseUrl();
+
+const BACKEND_WARM_WINDOW_MS = 10 * 60 * 1000;
+let lastBackendTouchAt = 0;
+
+function markBackendTouched(): void {
+  lastBackendTouchAt = Date.now();
+}
+
+export function warmUpBackend(): void {
+  if (__LOCAL_DEBUG__ || typeof window === 'undefined') return;
+  if (!API_BASE_URL || !/^https?:\/\//i.test(API_BASE_URL)) return;
+  if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+  const now = Date.now();
+  if (now - lastBackendTouchAt < BACKEND_WARM_WINDOW_MS) return;
+  lastBackendTouchAt = now;
+  void fetch(`${API_BASE_URL}/api/health`, {
+    method: 'GET',
+    priority: 'low',
+  }).catch(() => {});
+}
 
 export interface JoinExchangePayload {
   display_name: string;
@@ -114,6 +136,7 @@ async function parseErrorMessage(response: Response): Promise<string> {
 }
 
 async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  markBackendTouched();
   const response = await fetch(`${API_BASE_URL}${path}`, init);
   if (!response.ok) {
     throw new ApiError(await parseErrorMessage(response), response.status);
@@ -223,6 +246,96 @@ export async function sendQaMessage(
   });
 }
 
+export interface SendThankYouPayload {
+  reaction: ThankYouReaction;
+  note: string;
+}
+
+export async function sendThankYou(
+  exchangeId: string,
+  payload: SendThankYouPayload,
+  accessToken: string,
+): Promise<ThankYouNote> {
+  if (__LOCAL_DEBUG__) {
+    return runDebugApi(async () => {
+      const inserted = await debugInsert<ThankYouNote>('thank_you_notes', {
+        exchange_id: exchangeId,
+        reaction: payload.reaction,
+        note: payload.note.trim(),
+      });
+      if (!inserted[0]) {
+        throw new LocalDebugError('Unable to save thank-you note.', 500);
+      }
+      return inserted[0];
+    });
+  }
+  const cleaned = encodeURIComponent(exchangeId);
+  return requestJson<ThankYouNote>(`/api/exchanges/${cleaned}/thank-you`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+export interface VapidPublicKeyResponse {
+  enabled: boolean;
+  public_key: string | null;
+}
+
+export interface PushSubscribePayload {
+  endpoint: string;
+  keys: {
+    p256dh: string;
+    auth: string;
+  };
+}
+
+export function fetchVapidPublicKey(): Promise<VapidPublicKeyResponse> {
+  if (__LOCAL_DEBUG__) {
+    return Promise.resolve({ enabled: true, public_key: 'debug-local-vapid-key' });
+  }
+  return requestJson<VapidPublicKeyResponse>('/api/push/vapid-public-key', {
+    method: 'GET',
+  });
+}
+
+export function subscribePush(
+  payload: PushSubscribePayload,
+  accessToken: string,
+): Promise<{ status: string }> {
+  if (__LOCAL_DEBUG__) {
+    return Promise.resolve({ status: 'subscribed' });
+  }
+  return requestJson<{ status: string }>('/api/push/subscribe', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function unsubscribePush(
+  endpoint: string,
+  accessToken: string,
+): Promise<{ status: string }> {
+  if (__LOCAL_DEBUG__) {
+    return Promise.resolve({ status: 'unsubscribed' });
+  }
+  return requestJson<{ status: string }>('/api/push/unsubscribe', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ endpoint }),
+  });
+}
+
 export interface QaStreamHandlers {
   onConnected?: () => void;
   onMessage?: (message: AnonymousMessage) => void;
@@ -236,6 +349,7 @@ export async function subscribeQaStream(
   handlers: QaStreamHandlers,
   signal: AbortSignal,
 ): Promise<void> {
+  markBackendTouched();
   const cleaned = encodeURIComponent(exchangeId);
   const openStream = async (token: string): Promise<Response> =>
     fetch(`${API_BASE_URL}/api/exchanges/${cleaned}/qa-stream`, {

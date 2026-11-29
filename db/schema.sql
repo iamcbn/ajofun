@@ -32,12 +32,16 @@ CREATE TABLE IF NOT EXISTS public.exchanges (
   organizer_id TEXT NOT NULL DEFAULT auth.user_id(),
   status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'drawn', 'completed')),
   drawn_at TIMESTAMPTZ,
+  date_reminder_sent_on DATE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 ALTER TABLE public.exchanges
   ADD COLUMN IF NOT EXISTS target_participants INTEGER
   CHECK (target_participants IS NULL OR target_participants >= 3);
+
+ALTER TABLE public.exchanges
+  ADD COLUMN IF NOT EXISTS date_reminder_sent_on DATE;
 
 CREATE TABLE IF NOT EXISTS public.participants (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -90,6 +94,25 @@ CREATE TABLE IF NOT EXISTS public.anonymous_messages (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Deliberately omits giver_id so recipients cannot infer or query giver identity.
+CREATE TABLE IF NOT EXISTS public.thank_you_notes (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  exchange_id UUID NOT NULL REFERENCES public.exchanges(id) ON DELETE CASCADE,
+  assignment_id UUID NOT NULL UNIQUE REFERENCES public.assignments(id) ON DELETE CASCADE,
+  reaction TEXT NOT NULL CHECK (reaction IN ('nailed_it', 'total_surprise', 'wishlist_hit', 'made_my_day', 'so_thoughtful')),
+  note TEXT NOT NULL DEFAULT '' CHECK (char_length(note) <= 200),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS public.push_subscriptions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id TEXT NOT NULL DEFAULT auth.user_id(),
+  endpoint TEXT NOT NULL UNIQUE CHECK (char_length(trim(endpoint)) BETWEEN 10 AND 2048),
+  p256dh TEXT NOT NULL CHECK (char_length(trim(p256dh)) BETWEEN 16 AND 256),
+  auth TEXT NOT NULL CHECK (char_length(trim(auth)) BETWEEN 8 AND 128),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Indexes for lookups and foreign keys
 CREATE INDEX IF NOT EXISTS idx_exchanges_organizer_id ON public.exchanges (organizer_id);
 CREATE INDEX IF NOT EXISTS idx_participants_exchange_id ON public.participants (exchange_id);
@@ -98,6 +121,8 @@ CREATE INDEX IF NOT EXISTS idx_exclusions_exchange_id ON public.exclusions (exch
 CREATE INDEX IF NOT EXISTS idx_assignments_exchange_giver ON public.assignments (exchange_id, giver_id);
 CREATE INDEX IF NOT EXISTS idx_assignments_exchange_recipient ON public.assignments (exchange_id, recipient_id);
 CREATE INDEX IF NOT EXISTS idx_anon_messages_thread ON public.anonymous_messages (exchange_id, assignment_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_thank_you_notes_exchange ON public.thank_you_notes (exchange_id);
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user_id ON public.push_subscriptions (user_id);
 
 -- ============================================================================
 -- 2. Private Helper Schema (Prevents RLS Recursion & PostgREST RPC Exposure)
@@ -570,10 +595,57 @@ CREATE TRIGGER trg_enforce_anonymous_message_privacy
   FOR EACH ROW
   EXECUTE FUNCTION app_private.enforce_anonymous_message_privacy();
 
+CREATE OR REPLACE FUNCTION app_private.resolve_thank_you_assignment()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_assignment_id UUID;
+BEGIN
+  IF auth.user_id() IS NULL AND NEW.assignment_id IS NOT NULL THEN
+    SELECT a.id
+    INTO v_assignment_id
+    FROM public.assignments a
+    WHERE a.id = NEW.assignment_id
+      AND a.exchange_id = NEW.exchange_id;
+
+    IF v_assignment_id IS NULL THEN
+      RAISE EXCEPTION 'Invalid gift assignment for this exchange.'
+        USING ERRCODE = '42501';
+    END IF;
+  ELSE
+    SELECT a.id
+    INTO v_assignment_id
+    FROM public.assignments a
+    WHERE a.exchange_id = NEW.exchange_id
+      AND a.recipient_id = auth.user_id();
+
+    IF v_assignment_id IS NULL THEN
+      RAISE EXCEPTION 'No incoming gift assignment found for this exchange.'
+        USING ERRCODE = '42501';
+    END IF;
+
+    NEW.assignment_id := v_assignment_id;
+  END IF;
+
+  NEW.note := trim(COALESCE(NEW.note, ''));
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_resolve_thank_you_assignment ON public.thank_you_notes;
+CREATE TRIGGER trg_resolve_thank_you_assignment
+  BEFORE INSERT ON public.thank_you_notes
+  FOR EACH ROW
+  EXECUTE FUNCTION app_private.resolve_thank_you_assignment();
+
 REVOKE ALL ON SCHEMA app_private FROM PUBLIC;
 GRANT USAGE ON SCHEMA app_private TO authenticated;
 
 REVOKE ALL ON FUNCTION app_private.set_participant_display_name() FROM PUBLIC;
+REVOKE ALL ON FUNCTION app_private.resolve_thank_you_assignment() FROM PUBLIC;
 
 REVOKE ALL ON FUNCTION app_private.is_exchange_organizer(UUID, TEXT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION app_private.is_exchange_member(UUID, TEXT) FROM PUBLIC;
@@ -612,6 +684,8 @@ ALTER TABLE public.participants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.exclusions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.assignments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.anonymous_messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.thank_you_notes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.push_subscriptions ENABLE ROW LEVEL SECURITY;
 
 -- exchanges policies
 DROP POLICY IF EXISTS exchanges_select ON public.exchanges;
@@ -759,6 +833,46 @@ CREATE POLICY anonymous_messages_insert ON public.anonymous_messages
     )
   );
 
+-- thank_you_notes policies (append-only, recipient writes, giver & recipient read)
+DROP POLICY IF EXISTS thank_you_notes_select ON public.thank_you_notes;
+CREATE POLICY thank_you_notes_select ON public.thank_you_notes
+  FOR SELECT
+  TO authenticated
+  USING (app_private.can_access_assignment_thread(assignment_id, auth.user_id()));
+
+DROP POLICY IF EXISTS thank_you_notes_insert ON public.thank_you_notes;
+CREATE POLICY thank_you_notes_insert ON public.thank_you_notes
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (
+    EXISTS (
+      SELECT 1 FROM public.exchanges e
+      WHERE e.id = exchange_id
+        AND e.status IN ('drawn', 'completed')
+    )
+    AND app_private.assignment_matches_exchange(assignment_id, exchange_id)
+    AND app_private.is_assignment_recipient(assignment_id, auth.user_id())
+  );
+
+-- push_subscriptions policies (strictly owner-only)
+DROP POLICY IF EXISTS push_subscriptions_select ON public.push_subscriptions;
+CREATE POLICY push_subscriptions_select ON public.push_subscriptions
+  FOR SELECT
+  TO authenticated
+  USING (user_id = auth.user_id());
+
+DROP POLICY IF EXISTS push_subscriptions_insert ON public.push_subscriptions;
+CREATE POLICY push_subscriptions_insert ON public.push_subscriptions
+  FOR INSERT
+  TO authenticated
+  WITH CHECK (user_id = auth.user_id());
+
+DROP POLICY IF EXISTS push_subscriptions_delete ON public.push_subscriptions;
+CREATE POLICY push_subscriptions_delete ON public.push_subscriptions
+  FOR DELETE
+  TO authenticated
+  USING (user_id = auth.user_id());
+
 -- ============================================================================
 -- 4. Least-Privilege Grants for Neon Data API (`authenticated` role only)
 -- ============================================================================
@@ -770,6 +884,8 @@ REVOKE ALL ON TABLE public.participants FROM PUBLIC;
 REVOKE ALL ON TABLE public.exclusions FROM PUBLIC;
 REVOKE ALL ON TABLE public.assignments FROM PUBLIC;
 REVOKE ALL ON TABLE public.anonymous_messages FROM PUBLIC;
+REVOKE ALL ON TABLE public.thank_you_notes FROM PUBLIC;
+REVOKE ALL ON TABLE public.push_subscriptions FROM PUBLIC;
 
 -- Exchanges: clients cannot forge status or drawn_at via Data API
 GRANT SELECT, INSERT, DELETE ON public.exchanges TO authenticated;
@@ -788,3 +904,9 @@ GRANT UPDATE (revealed_at) ON public.assignments TO authenticated;
 
 -- Anonymous messages: append-only
 GRANT SELECT, INSERT ON public.anonymous_messages TO authenticated;
+
+-- Thank-you notes: append-only
+GRANT SELECT, INSERT ON public.thank_you_notes TO authenticated;
+
+-- Push subscriptions: users manage their own device endpoints
+GRANT SELECT, INSERT, DELETE ON public.push_subscriptions TO authenticated;

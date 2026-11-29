@@ -48,6 +48,12 @@ IN NO EVENT SHALL THE AUTHORS, MAINTAINERS, OR COPYRIGHT HOLDERS BE LIABLE FOR A
 
 ---
 
-## 6. Community Governance & Self-Hosting
+## 6. Push Notifications & Home Screen App
+
+Àjọfún offers optional browser push notifications for exchange-day reminders, new Anonymous Q&A messages, and received thank-you notes. You can enable or disable push notifications at any time from the header Alerts button or in your browser settings. For convenient full-screen access on mobile, both Android and iOS users can add Àjọfún to their Home Screen (**Install / Add to Home screen** on Android or **Share → Add to Home Screen** on iPhone/iPad). On iPhone and iPad (iOS/iPadOS Safari), adding Àjọfún to your Home Screen and opening it from there is required to enable push notifications.
+
+---
+
+## 7. Community Governance & Self-Hosting
 
 Àjọfún is an open-source community project. Anyone hosting their own instance is responsible for the administration, configuration, security, and operation of their deployment.

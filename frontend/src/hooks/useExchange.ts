@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, sendQaMessage, subscribeQaStream, withFreshTokenRetry } from '../lib/api';
+import {
+  ApiError,
+  sendQaMessage,
+  sendThankYou,
+  subscribeQaStream,
+  withFreshTokenRetry,
+} from '../lib/api';
 import { subscribeLocalDebug } from '../lib/localDebugStore';
 import { DataApiError, neonDataApi } from '../lib/neon';
-import { detectIdentityLeak } from '../lib/validation';
+import { detectIdentityLeak, validateThankYouInput } from '../lib/validation';
 import type {
   AnonymousMessage,
   AnonymousSenderRole,
@@ -10,6 +16,8 @@ import type {
   Exchange,
   Exclusion,
   Participant,
+  ThankYouNote,
+  ThankYouReaction,
   WishlistItem,
 } from '../types/database';
 import { useAuth } from './useAuth';
@@ -38,6 +46,8 @@ function mergeMessages(
   return Array.from(byId.values()).sort((a, b) => a.created_at.localeCompare(b.created_at));
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function useExchange(exchangeId: string | undefined) {
   const { user, loading: authLoading, getAccessToken } = useAuth();
   const [exchange, setExchange] = useState<Exchange | null>(null);
@@ -45,6 +55,7 @@ export function useExchange(exchangeId: string | undefined) {
   const [exclusions, setExclusions] = useState<Exclusion[]>([]);
   const [myAssignment, setMyAssignment] = useState<Assignment | null>(null);
   const [messages, setMessages] = useState<AnonymousMessage[]>([]);
+  const [thankYouNotes, setThankYouNotes] = useState<ThankYouNote[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,9 +78,53 @@ export function useExchange(exchangeId: string | undefined) {
     }
     setError(null);
     try {
-      const ex = await neonDataApi.selectSingle<Exchange>('exchanges', {
-        eq: { id: exchangeId },
-      });
+      if (!__LOCAL_DEBUG__ && !UUID_RE.test(exchangeId)) {
+        loadedExchangeIdRef.current = null;
+        setExchange(null);
+        setParticipants([]);
+        setExclusions([]);
+        setMyAssignment(null);
+        setMessages([]);
+        setThankYouNotes([]);
+        setError('Exchange not found or you do not have access.');
+        return;
+      }
+
+      const [
+        exResult,
+        membersResult,
+        exclusionsResult,
+        assignmentResult,
+        messagesResult,
+        thankYouResult,
+      ] = await Promise.allSettled([
+        neonDataApi.selectSingle<Exchange>('exchanges', {
+          eq: { id: exchangeId },
+        }),
+        neonDataApi.select<Participant>('participants', {
+          eq: { exchange_id: exchangeId },
+          order: 'joined_at.asc',
+        }),
+        neonDataApi.select<Exclusion>('exclusions', {
+          eq: { exchange_id: exchangeId },
+          order: 'created_at.asc',
+        }),
+        neonDataApi.selectSingle<Assignment>('assignments', {
+          eq: { exchange_id: exchangeId },
+        }),
+        neonDataApi.select<AnonymousMessage>('anonymous_messages', {
+          eq: { exchange_id: exchangeId },
+          order: 'created_at.asc',
+        }),
+        neonDataApi.select<ThankYouNote>('thank_you_notes', {
+          eq: { exchange_id: exchangeId },
+        }),
+      ]);
+
+      if (exResult.status === 'rejected') {
+        throw exResult.reason;
+      }
+      const ex = exResult.value;
       if (!ex) {
         loadedExchangeIdRef.current = null;
         setExchange(null);
@@ -77,48 +132,41 @@ export function useExchange(exchangeId: string | undefined) {
         setExclusions([]);
         setMyAssignment(null);
         setMessages([]);
+        setThankYouNotes([]);
         setError('Exchange not found or you do not have access.');
         return;
       }
 
-      const memberPromise = neonDataApi.select<Participant>('participants', {
-        eq: { exchange_id: exchangeId },
-        order: 'joined_at.asc',
-      });
-      const exclusionsPromise =
-        ex.organizer_id === user.id
-          ? neonDataApi.select<Exclusion>('exclusions', {
-              eq: { exchange_id: exchangeId },
-              order: 'created_at.asc',
-            })
-          : Promise.resolve<Exclusion[]>([]);
-      const assignmentPromise =
-        ex.status === 'drawn' || ex.status === 'completed'
-          ? neonDataApi.selectSingle<Assignment>('assignments', {
-              eq: { exchange_id: exchangeId },
-            })
-          : Promise.resolve<Assignment | null>(null);
-      const messagesPromise =
-        ex.status === 'drawn' || ex.status === 'completed'
-          ? neonDataApi.select<AnonymousMessage>('anonymous_messages', {
-              eq: { exchange_id: exchangeId },
-              order: 'created_at.asc',
-            })
-          : Promise.resolve<AnonymousMessage[]>([]);
-
-      const [memberRows, exclusionRows, assignmentRow, messageRows] = await Promise.all([
-        memberPromise,
-        exclusionsPromise,
-        assignmentPromise,
-        messagesPromise,
-      ]);
+      if (membersResult.status === 'rejected') {
+        throw membersResult.reason;
+      }
+      const isOrg = ex.organizer_id === user.id;
+      if (isOrg && exclusionsResult.status === 'rejected') {
+        throw exclusionsResult.reason;
+      }
+      const drawn = ex.status === 'drawn' || ex.status === 'completed';
+      if (drawn && assignmentResult.status === 'rejected') {
+        throw assignmentResult.reason;
+      }
+      if (drawn && messagesResult.status === 'rejected') {
+        throw messagesResult.reason;
+      }
 
       loadedExchangeIdRef.current = exchangeId;
       setExchange(ex);
-      setParticipants(memberRows);
-      setExclusions(exclusionRows);
-      setMyAssignment(assignmentRow);
-      setMessages(messageRows);
+      setParticipants(membersResult.value);
+      setExclusions(
+        isOrg && exclusionsResult.status === 'fulfilled' ? exclusionsResult.value : [],
+      );
+      setMyAssignment(
+        drawn && assignmentResult.status === 'fulfilled' ? assignmentResult.value : null,
+      );
+      setMessages(
+        drawn && messagesResult.status === 'fulfilled' ? messagesResult.value : [],
+      );
+      setThankYouNotes(
+        drawn && thankYouResult.status === 'fulfilled' ? thankYouResult.value : [],
+      );
     } catch (loadErr) {
       setError(loadErr instanceof Error ? loadErr.message : 'Unable to load exchange.');
     } finally {
@@ -282,6 +330,22 @@ export function useExchange(exchangeId: string | undefined) {
     [incomingMessages],
   );
 
+  const receivedThankYou = useMemo(
+    () =>
+      myAssignment
+        ? thankYouNotes.find((n) => n.assignment_id === myAssignment.id) ?? null
+        : null,
+    [myAssignment, thankYouNotes],
+  );
+
+  const sentThankYou = useMemo(
+    () =>
+      myAssignment
+        ? thankYouNotes.find((n) => n.assignment_id !== myAssignment.id) ?? null
+        : null,
+    [myAssignment, thankYouNotes],
+  );
+
   const updateMyWishlist = useCallback(
     async (input: WishlistUpdateInput) => {
       if (!exchangeId || !user) return;
@@ -417,6 +481,42 @@ export function useExchange(exchangeId: string | undefined) {
     [exchangeId, getAccessToken, myParticipant, user],
   );
 
+  const sendThankYouNote = useCallback(
+    async (reaction: ThankYouReaction, note: string) => {
+      if (!exchangeId || !user) return;
+      const validated = validateThankYouInput(reaction, note);
+      try {
+        const inserted = await withFreshTokenRetry(getAccessToken, (token) =>
+          sendThankYou(exchangeId, validated, token),
+        );
+        setThankYouNotes((prev) => [...prev.filter((n) => n.id !== inserted.id), inserted]);
+      } catch (err) {
+        if (err instanceof ApiError && err.status < 500) {
+          throw err;
+        }
+        try {
+          const inserted = await neonDataApi.insert<ThankYouNote>('thank_you_notes', {
+            exchange_id: exchangeId,
+            reaction: validated.reaction,
+            note: validated.note,
+          });
+          if (inserted[0]) {
+            setThankYouNotes((prev) => [
+              ...prev.filter((n) => n.id !== inserted[0].id),
+              inserted[0],
+            ]);
+          }
+        } catch (fallbackErr) {
+          if (fallbackErr instanceof DataApiError) {
+            throw fallbackErr;
+          }
+          throw new Error('Could not send right now. Check your connection and try again.');
+        }
+      }
+    },
+    [exchangeId, getAccessToken, user],
+  );
+
   const updateTargetParticipants = useCallback(
     async (target: number | null) => {
       if (!exchangeId) return;
@@ -442,6 +542,8 @@ export function useExchange(exchangeId: string | undefined) {
     outgoingMessages,
     incomingMessages,
     incomingAssignmentId,
+    receivedThankYou,
+    sentThankYou,
     loading: loading || authLoading,
     refreshing,
     error,
@@ -453,5 +555,6 @@ export function useExchange(exchangeId: string | undefined) {
     removeExclusion,
     unsealAssignment,
     sendAnonymousMessage,
+    sendThankYouNote,
   };
 }

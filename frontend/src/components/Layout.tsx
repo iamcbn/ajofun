@@ -1,13 +1,15 @@
 import type { ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { LogOutIcon } from './Icons';
+import { InstallAppStrip } from './InstallAppStrip';
 import { HeaderSessionSkeleton, useDebugLoadingPreview } from './LoadingPlaceholders';
 import { LocalDebugBar } from './LocalDebugBar';
+import { PushNotificationToggle } from './PushNotificationToggle';
 import { useAuth } from '../hooks/useAuth';
 import { isNeonConfigured } from '../lib/neon';
 
 export function Layout({ children }: { children: ReactNode }) {
-  const { user, loading, authError, clearAuthError, signOut } = useAuth();
+  const { user, loading, authError, clearAuthError, signOut, getAccessToken } = useAuth();
   const debugPreviewLoading = useDebugLoadingPreview();
   const location = useLocation();
 
@@ -54,6 +56,7 @@ export function Layout({ children }: { children: ReactNode }) {
                 <HeaderSessionSkeleton />
               ) : user ? (
                 <>
+                  <PushNotificationToggle getAccessToken={getAccessToken} />
                   <div className="hidden items-center gap-2 rounded-full border border-hairline bg-surface-subtle/70 py-1 pl-1.5 pr-3 sm:inline-flex">
                     <span
                       aria-hidden="true"
@@ -86,6 +89,8 @@ export function Layout({ children }: { children: ReactNode }) {
           )}
         </div>
       </header>
+
+      {user && <InstallAppStrip />}
 
       {authError && (
         <div

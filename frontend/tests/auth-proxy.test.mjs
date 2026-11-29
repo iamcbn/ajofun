@@ -417,4 +417,50 @@ describe('production configuration invariants', () => {
     const files = collectFilesRecursive(functionsDir);
     assert.deepEqual(files, ['api/auth/[[path]].ts']);
   });
+
+  it('allows social preview crawlers on /join/ while disallowing private routes for general crawlers in robots.txt', () => {
+    const robotsTxt = fs.readFileSync(path.join(FRONTEND_DIR, 'public/robots.txt'), 'utf8');
+    const blocks = robotsTxt
+      .split(/\r?\n\s*\r?\n/)
+      .map((block) =>
+        block
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line && !line.startsWith('#')),
+      )
+      .filter((lines) => lines.length > 0);
+
+    const findBlockForAgent = (agent) =>
+      blocks.find((lines) =>
+        lines.some((line) => line.toLowerCase() === `user-agent: ${agent.toLowerCase()}`),
+      );
+
+    for (const bot of ['Twitterbot', 'WhatsApp', 'Discordbot', 'Slackbot', 'TelegramBot']) {
+      const botBlock = findBlockForAgent(bot);
+      assert.ok(botBlock, `Expected User-agent block for ${bot}`);
+      assert.ok(botBlock.includes('Allow: /'), `Expected Allow: / for ${bot}`);
+      assert.ok(!botBlock.includes('Disallow: /join/'), `${bot} must not disallow /join/`);
+    }
+
+    const wildcardBlock = findBlockForAgent('*');
+    assert.ok(wildcardBlock, 'Expected User-agent: * block');
+    assert.ok(wildcardBlock.includes('Disallow: /auth'));
+    assert.ok(wildcardBlock.includes('Disallow: /join/'));
+    assert.ok(wildcardBlock.includes('Disallow: /exchanges/'));
+  });
+
+  it('sets SPA not_found_handling in both root and frontend wrangler.jsonc', () => {
+    const wranglerPaths = [
+      path.resolve(FRONTEND_DIR, '../wrangler.jsonc'),
+      path.join(FRONTEND_DIR, 'wrangler.jsonc'),
+    ];
+    for (const filePath of wranglerPaths) {
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      assert.equal(
+        parsed.assets?.not_found_handling,
+        'single-page-application',
+        `Expected single-page-application not_found_handling in ${filePath}`,
+      );
+    }
+  });
 });
