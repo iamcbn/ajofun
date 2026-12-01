@@ -148,6 +148,24 @@ export function Layout({ children }: { children: ReactNode }) {
           <Link to="/terms" className="underline-offset-2 hover:text-ink hover:underline">
             Terms of Use
           </Link>
+          <span aria-hidden="true">&middot;</span>
+          <a
+            href="https://github.com/iamcbn/ajofun"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline-offset-2 hover:text-ink hover:underline"
+          >
+            GitHub
+          </a>
+          <span aria-hidden="true">&middot;</span>
+          <a
+            href="https://www.producthunt.com/products/aj-fun?launch=aj-fun"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline-offset-2 hover:text-ink hover:underline"
+          >
+            Product Hunt
+          </a>
         </div>
       </footer>
 

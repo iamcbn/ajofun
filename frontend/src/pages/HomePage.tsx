@@ -217,6 +217,30 @@ export function HomePage() {
         }`}
       >
         <div className="space-y-5">
+          {!showYourExchanges && (
+            <a
+              href="https://www.producthunt.com/products/aj-fun?launch=aj-fun"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="group inline-flex items-center gap-2 rounded-full border border-hairline bg-paper py-1 pl-1.5 pr-3 text-xs font-medium text-ink transition-colors hover:border-seal/40 hover:bg-surface-subtle"
+            >
+              <span
+                aria-hidden="true"
+                className="flex h-5 w-5 items-center justify-center rounded-full bg-seal text-[10px] font-bold text-white"
+              >
+                P
+              </span>
+              <span>Live on Product Hunt</span>
+              <span aria-hidden="true" className="text-hairline">
+                &middot;
+              </span>
+              <span className="text-ink-muted group-hover:text-ink">Support the launch</span>
+              <ArrowRightIcon
+                className="h-3 w-3 text-ink-muted transition-transform group-hover:translate-x-0.5 group-hover:text-ink"
+                aria-hidden="true"
+              />
+            </a>
+          )}
           <h1 className="font-display text-3xl font-semibold leading-[1.12] tracking-tight text-ink sm:text-5xl">
             Host a gift exchange without spoiling the surprise.
           </h1>
