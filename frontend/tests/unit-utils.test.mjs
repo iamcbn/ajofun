@@ -263,7 +263,7 @@ describe('calendar and inviteShare utilities', () => {
     assert.equal(formatCalendarFilename('🎄✨🎁!!!'), 'gift-exchange.ics');
   });
 
-  it('buildInviteShareMessage formats all exchange details and handles empty titles', () => {
+  it('buildInviteShareMessage formats all exchange details, viral footer, and fallbacks', () => {
     const full = buildInviteShareMessage({
       title: 'Studio Swap',
       description: 'Handmade gifts welcome.',
@@ -273,19 +273,31 @@ describe('calendar and inviteShare utilities', () => {
       inviteCode: 'WINTER26',
       inviteUrl: 'https://ajofun.pages.dev/join/WINTER26',
     });
-    assert.ok(full.includes("You're invited to Studio Swap on Àjọfún!"));
+    assert.ok(full.includes("🎁 You're invited to Studio Swap!"));
+    assert.ok(full.includes('names are drawn blindly, so even the host stays surprised.'));
     assert.ok(full.includes('Handmade gifts welcome.'));
     assert.ok(full.includes(`Date: ${formatExchangeDate('2026-12-20')}`));
     assert.ok(full.includes(`Budget: ${formatBudget(50, 'USD')}`));
     assert.ok(full.includes('Join here: https://ajofun.pages.dev/join/WINTER26'));
     assert.ok(full.includes('Invite code: WINTER26'));
+    assert.ok(
+      full.includes('Powered by Àjọfún · Host a free private gift exchange at ajofun.pages.dev'),
+    );
 
     const fallback = buildInviteShareMessage({
       title: '   ',
       inviteCode: 'ABC123',
       inviteUrl: 'https://ajofun.pages.dev/join/ABC123',
     });
-    assert.ok(fallback.startsWith("You're invited to our gift exchange on Àjọfún!"));
+    assert.ok(fallback.startsWith("🎁 You're invited to our gift exchange!"));
+
+    const localInvite = buildInviteShareMessage({
+      title: 'Local Test Swap',
+      inviteCode: 'LOCAL1',
+      inviteUrl: 'http://localhost:5174/join/LOCAL1',
+    });
+    assert.ok(localInvite.includes('Powered by Àjọfún · Free private gift exchanges'));
+    assert.ok(!localInvite.includes('at localhost'));
   });
 });
 

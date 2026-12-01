@@ -220,7 +220,7 @@ export function InviteShareCard({
           </label>
           <textarea
             id="invite-share-message"
-            rows={4}
+            rows={7}
             value={messageText}
             onChange={(e) => setCustomMessage(e.target.value)}
             className="w-full rounded-md border border-hairline bg-surface px-3 py-2 text-xs leading-relaxed text-ink"

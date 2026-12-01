@@ -10,15 +10,36 @@ export interface InviteShareDetails {
   inviteUrl: string;
 }
 
+const LOCAL_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+function extractPublicHost(inviteUrl: string): string | null {
+  try {
+    const parsed = new URL(inviteUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    const hostname = parsed.hostname.toLowerCase();
+    if (LOCAL_HOSTNAMES.has(hostname) || hostname.endsWith('.local')) {
+      return null;
+    }
+    return parsed.host.replace(/^www\./i, '');
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Composes a clean, ready-to-paste invitation message containing exchange details,
- * direct invite URL, and invite code.
+ * Composes a clean, WhatsApp-ready invitation message containing exchange details,
+ * direct invite URL, invite code, and a subtle "Powered by Àjọfún" footer.
  */
 export function buildInviteShareMessage(details: InviteShareDetails): string {
   const cleanTitle = details.title.trim() || 'our gift exchange';
-  const header = `You're invited to ${cleanTitle} on Àjọfún!`;
+  const opening = [
+    `🎁 You're invited to ${cleanTitle}!`,
+    'Join & drop your wishlist — names are drawn blindly, so even the host stays surprised.',
+  ].join('\n');
 
-  const blocks: string[] = [header];
+  const blocks: string[] = [opening];
 
   const cleanNote = details.description?.trim();
   if (cleanNote) {
@@ -41,6 +62,12 @@ export function buildInviteShareMessage(details: InviteShareDetails): string {
   }
 
   blocks.push(`Join here: ${details.inviteUrl}\nInvite code: ${details.inviteCode}`);
+
+  const publicHost = extractPublicHost(details.inviteUrl);
+  const footer = publicHost
+    ? `Powered by Àjọfún · Host a free private gift exchange at ${publicHost}`
+    : 'Powered by Àjọfún · Free private gift exchanges';
+  blocks.push(footer);
 
   return blocks.join('\n\n');
 }
