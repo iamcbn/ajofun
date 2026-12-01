@@ -19,7 +19,7 @@ export function Layout({ children }: { children: ReactNode }) {
   const showNav = loading || debugPreviewLoading || Boolean(user) || location.pathname !== '/auth';
 
   return (
-    <div className="min-h-screen flex flex-col bg-paper text-ink">
+    <div className="min-h-dvh flex flex-col bg-paper text-ink">
       <a
         href="#main-content"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-3 focus:z-50 focus:rounded-md focus:bg-pine focus:px-3.5 focus:py-2 focus:text-xs focus:font-medium focus:text-white focus:shadow-sm"

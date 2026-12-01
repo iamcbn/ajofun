@@ -28,6 +28,7 @@
   body {
     margin: 0;
     min-height: 100vh;
+    min-height: 100dvh;
     background-color: var(--bg);
     color: var(--ink);
   }
@@ -65,6 +66,23 @@
 
 .font-display {
   font-family: var(--font-display);
+}
+
+/* Prevent iOS Safari / standalone PWA input auto-zoom (<16px) without disabling pinch-to-zoom */
+@media (pointer: coarse), (hover: none) {
+  input:not([type='checkbox']):not([type='radio']):not(.otp-cell-input),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+@supports (-webkit-touch-callout: none) {
+  input:not([type='checkbox']):not([type='radio']):not(.otp-cell-input),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
 }
 
 @keyframes ajofunShimmer {
