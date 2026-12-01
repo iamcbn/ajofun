@@ -4,6 +4,8 @@ An open-source, multi-group Anonymous Gifter gift exchange platform powered by *
 
 **Live Preview:** [https://ajofun.pages.dev](https://ajofun.pages.dev)
 
+<a href="https://www.producthunt.com/products/aj-fun?launch=aj-fun&utm_source=badge-featured&utm_medium=badge&utm_campaign=badge-aj-fun" target="_blank" rel="noopener noreferrer"><img src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1339101&theme=light" alt="Àjọfún - Host a gift exchange without spoiling the surprise | Product Hunt" style="width: 250px; height: 54px;" width="250" height="54" /></a>
+
 ## Features
 
 - **Multi-Group Isolation:** Anyone can create an independent gift exchange with its own budget, date, invite link, and participant roster.
