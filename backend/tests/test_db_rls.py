@@ -16,6 +16,7 @@ import pytest
 
 from app.auth import AuthenticatedUser, get_current_user
 from app.db import DbConnection, get_db, get_db_session_factory, parse_database_url
+from app.discord_alerts import collect_aggregate_metrics
 from app.main import create_app
 from app.qa_realtime import qa_message_limiter, qa_webhook_limiter
 
@@ -753,3 +754,87 @@ def test_fastapi_routes_end_to_end_against_real_postgres(
         qa_message_limiter.reset()
         qa_webhook_limiter.reset()
         cur.close()
+
+
+@pytest.mark.skipif(not TEST_DATABASE_URL, reason=_SKIP_REASON)
+def test_collect_aggregate_metrics_against_real_postgres(
+    pg_db: pg8000.dbapi.Connection,
+) -> None:
+    cur = pg_db.cursor()
+    try:
+        u1 = f"user-1-{uuid4()}"
+        u2 = f"user-2-{uuid4()}"
+        u3 = f"user-3-{uuid4()}"
+        _seed_user(cur, u1, "Host One", "host1@example.com", email_verified=True)
+        _seed_user(cur, u2, "Guest Two", "guest2@example.com", email_verified=True)
+        _seed_user(cur, u3, "Guest Three", "guest3@example.com", email_verified=False)
+
+        ex_id = str(uuid4())
+        cur.execute(
+            """
+            INSERT INTO public.exchanges (id, title, organizer_id, status, drawn_at)
+            VALUES (%s, 'Aggregate Metrics Test', %s, 'drawn', now())
+            """,
+            (ex_id, u1),
+        )
+        cur.execute(
+            """
+            INSERT INTO public.participants (exchange_id, user_id, display_name, wishlist_items)
+            VALUES
+              (%s, %s, 'Host One', '[{"title":"Mug"}]'::jsonb),
+              (%s, %s, 'Guest Two', '[{"title":"Book"}]'::jsonb),
+              (%s, %s, 'Guest Three', '[]'::jsonb)
+            """,
+            (ex_id, u1, ex_id, u2, ex_id, u3),
+        )
+
+        a1 = str(uuid4())
+        a2 = str(uuid4())
+        a3 = str(uuid4())
+        cur.execute(
+            """
+            INSERT INTO public.assignments (id, exchange_id, giver_id, recipient_id, revealed_at)
+            VALUES
+              (%s, %s, %s, %s, now()),
+              (%s, %s, %s, %s, now()),
+              (%s, %s, %s, %s, NULL)
+            """,
+            (a1, ex_id, u1, u2, a2, ex_id, u2, u3, a3, ex_id, u3, u1),
+        )
+        cur.execute(
+            """
+            INSERT INTO public.anonymous_messages (exchange_id, assignment_id, sender_role, body)
+            VALUES (%s, %s, 'santa', 'Do you like tea or coffee?')
+            """,
+            (ex_id, a1),
+        )
+        cur.execute(
+            """
+            INSERT INTO public.thank_you_notes (exchange_id, assignment_id, reaction, note)
+            VALUES (%s, %s, 'so_thoughtful', 'Thank you!')
+            """,
+            (ex_id, a1),
+        )
+        pg_db.commit()
+    finally:
+        cur.close()
+
+    metrics = collect_aggregate_metrics(DbConnection(pg_db))
+    assert metrics["users_total"] == 3
+    assert metrics["users_verified"] == 2
+    assert metrics["verified_pct"] == 66.7
+    assert metrics["hosts_total"] == 1
+    assert metrics["guests_became_hosts"] == 0
+    assert metrics["participants_total"] == 3
+    assert metrics["participants_with_wishlist"] == 2
+    assert metrics["wishlist_fill_pct"] == 66.7
+    assert metrics["exchanges_total"] == 1
+    assert metrics["exchanges_drawn"] == 1
+    assert metrics["exchanges_3plus"] == 1
+    assert metrics["assignments_total"] == 3
+    assert metrics["assignments_revealed"] == 2
+    assert metrics["reveal_rate_pct"] == 66.7
+    assert metrics["qa_active_exchanges"] == 1
+    assert metrics["qa_adoption_pct"] == 100.0
+    assert metrics["thank_you_total"] == 1
+    assert metrics["thank_you_rate_pct"] == 50.0

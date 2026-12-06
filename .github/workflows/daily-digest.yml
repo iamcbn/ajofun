@@ -1,0 +1,49 @@
+name: Daily Digest
+
+on:
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  digest:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check required secrets
+        id: check
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: |
+          if [ -z "$DATABASE_URL" ] || [ -z "$DISCORD_WEBHOOK_URL" ]; then
+            echo "DATABASE_URL or DISCORD_WEBHOOK_URL secret is not set; skipping daily digest."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.ready == 'true'
+
+      - uses: astral-sh/setup-uv@v5
+        if: steps.check.outputs.ready == 'true'
+        with:
+          python-version: "3.11"
+
+      - name: Install backend dependencies
+        if: steps.check.outputs.ready == 'true'
+        run: uv sync --frozen
+
+      - name: Send daily digest to Discord
+        if: steps.check.outputs.ready == 'true'
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          BACKEND_HEALTH_URL: ${{ vars.BACKEND_HEALTH_URL }}
+        run: uv run python -m app.discord_alerts

@@ -1,11 +1,13 @@
 import asyncio
 from contextlib import asynccontextmanager, suppress
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.config import get_settings
 from app.db import close_db_pool, get_db_session_factory, init_db_pool
+from app.discord_alerts import report_unhandled_error
 from app.routes.exchanges import router as exchanges_router
 from app.routes.invites import router as invites_router
 from app.routes.push import router as push_router
@@ -57,6 +59,24 @@ def create_app() -> FastAPI:
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
     )
+
+    @app.exception_handler(Exception)
+    async def handle_unhandled_exception(request: Request, exc: Exception) -> JSONResponse:
+        webhook_url = get_settings().discord_webhook_url.strip()
+        if webhook_url:
+            route = request.scope.get("route")
+            route_path = getattr(route, "path", None) or "unknown"
+            try:
+                await asyncio.to_thread(
+                    report_unhandled_error,
+                    webhook_url,
+                    method=request.method,
+                    route_path=route_path,
+                    exc_name=type(exc).__name__,
+                )
+            except Exception:
+                pass
+        return JSONResponse(status_code=500, content={"detail": "Internal server error."})
 
     @app.get("/api/health", tags=["system"])
     def health() -> dict[str, str]:

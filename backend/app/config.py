@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     vapid_private_key: str = ""
     vapid_subject: str = "mailto:admin@ajofun.pages.dev"
     push_cron_secret: str = ""
+    discord_webhook_url: str = ""
 
     @property
     def web_push_enabled(self) -> bool:
