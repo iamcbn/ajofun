@@ -37,7 +37,9 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
-  const [loading, setLoading] = useState<boolean>(isNeonConfigured);
+  const [loading, setLoading] = useState<boolean>(
+    typeof window !== 'undefined' && isNeonConfigured,
+  );
   const [authError, setAuthError] = useState<string | null>(null);
 
   const clearAuthError = useCallback(() => {

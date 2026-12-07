@@ -36,7 +36,9 @@ export function HomePage() {
   const [showHowItWorks, setShowHowItWorks] = useState(true);
   const [exchanges, setExchanges] = useState<Exchange[]>([]);
   const [myAssignments, setMyAssignments] = useState<Assignment[]>([]);
-  const [loadingExchanges, setLoadingExchanges] = useState<boolean>(isNeonConfigured);
+  const [loadingExchanges, setLoadingExchanges] = useState<boolean>(
+    typeof window !== 'undefined' && isNeonConfigured,
+  );
   const [fetchedForUserId, setFetchedForUserId] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
 

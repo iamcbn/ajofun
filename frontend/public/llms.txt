@@ -1,0 +1,25 @@
+# Àjọfún · Anonymous Gifter
+
+> Free, open-source private gift exchange (Secret Santa) organizer with server-side blind matching so even the host stays surprised.
+
+- Canonical URL: https://ajofun.pages.dev/
+- Source code: https://github.com/iamcbn/ajofun (MIT License)
+
+## Key Capabilities
+
+- Blind organizer draw enforced by PostgreSQL Row-Level Security (RLS) so hosts can participate without seeing pairings.
+- One-link invites (`/join/CODE`) that preview exchange title, budget, date, and count without exposing participant names or wishlists to non-members.
+- Configurable exclusion rules to prevent specific pairs (such as partners or housemates) from drawing each other.
+- Participant wishlists with gift ideas, optional links, allergies/dislikes, and delivery notes.
+- Anonymous Q&A messaging between gifters and recipients, plus post-exchange thank-you notes.
+- Free, ad-free Progressive Web App with optional browser push notifications and calendar export.
+
+## Public Pages
+
+- [Home](https://ajofun.pages.dev/): Product overview, exchange creation, and invite-code entry.
+- [Privacy Policy](https://ajofun.pages.dev/privacy): Data handling, RLS match secrecy, and retention policy.
+- [Terms of Use](https://ajofun.pages.dev/terms): Usage terms, MIT disclaimer, and PWA notification notes.
+
+## Crawler Policy
+
+Live search indexing, link citations, and user-facing recommendations are welcome on public pages (`/` , `/privacy`, `/terms`, `/llms.txt`). Automated scraping for AI or ML model training is disallowed per `https://ajofun.pages.dev/robots.txt`.

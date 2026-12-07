@@ -110,7 +110,7 @@ export function Layout({ children }: { children: ReactNode }) {
         </div>
       )}
 
-      {!isNeonConfigured && (
+      {typeof window !== 'undefined' && !isNeonConfigured && (
         <div
           role="status"
           className="border-b border-seal/25 bg-surface-subtle px-4 py-2.5 text-center text-xs text-ink"

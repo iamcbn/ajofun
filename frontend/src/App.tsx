@@ -4,6 +4,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
 import { ExchangePageSkeleton } from './components/LoadingPlaceholders';
 import { AuthProvider } from './hooks/useAuth';
+import { getRouteMeta } from './lib/seo';
 import { AuthPage } from './pages/AuthPage';
 import { HomePage } from './pages/HomePage';
 import { JoinPage } from './pages/JoinPage';
@@ -28,10 +29,48 @@ function ScrollToTop() {
   return null;
 }
 
-export function App() {
+function upsertHeadTag(
+  selector: string,
+  tagName: 'meta' | 'link',
+  initAttrs: Record<string, string>,
+  attrName: string,
+  attrValue: string,
+) {
+  let el = document.head.querySelector(selector);
+  if (!el) {
+    el = document.createElement(tagName);
+    for (const [key, value] of Object.entries(initAttrs)) {
+      el.setAttribute(key, value);
+    }
+    document.head.appendChild(el);
+  }
+  el.setAttribute(attrName, attrValue);
+}
+
+function RouteMetaSync() {
+  const { pathname } = useLocation();
+
+  useEffect(() => {
+    const meta = getRouteMeta(pathname);
+    document.title = meta.title;
+    upsertHeadTag('link[rel="canonical"]', 'link', { rel: 'canonical' }, 'href', meta.canonical);
+    upsertHeadTag('meta[name="description"]', 'meta', { name: 'description' }, 'content', meta.description);
+    upsertHeadTag('meta[name="robots"]', 'meta', { name: 'robots' }, 'content', meta.robots);
+    upsertHeadTag('meta[property="og:url"]', 'meta', { property: 'og:url' }, 'content', meta.canonical);
+    upsertHeadTag('meta[property="og:title"]', 'meta', { property: 'og:title' }, 'content', meta.title);
+    upsertHeadTag('meta[property="og:description"]', 'meta', { property: 'og:description' }, 'content', meta.description);
+    upsertHeadTag('meta[name="twitter:title"]', 'meta', { name: 'twitter:title' }, 'content', meta.title);
+    upsertHeadTag('meta[name="twitter:description"]', 'meta', { name: 'twitter:description' }, 'content', meta.description);
+  }, [pathname]);
+
+  return null;
+}
+
+export function AppShell() {
   return (
-    <BrowserRouter>
+    <>
       <ScrollToTop />
+      <RouteMetaSync />
       <AuthProvider>
         <Layout>
           <ErrorBoundary>
@@ -56,6 +95,14 @@ export function App() {
           </ErrorBoundary>
         </Layout>
       </AuthProvider>
+    </>
+  );
+}
+
+export function App() {
+  return (
+    <BrowserRouter>
+      <AppShell />
     </BrowserRouter>
   );
 }
