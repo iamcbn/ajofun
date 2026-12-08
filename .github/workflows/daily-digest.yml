@@ -17,6 +17,7 @@ jobs:
     steps:
       - name: Check required secrets
         id: check
+        working-directory: .
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
