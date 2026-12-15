@@ -1,8 +1,8 @@
-name: Daily Digest
+name: Weekly Digest
 
 on:
   schedule:
-    - cron: "0 8 * * *"
+    - cron: "0 8 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -11,6 +11,7 @@ permissions:
 jobs:
   digest:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     defaults:
       run:
         working-directory: backend
@@ -23,7 +24,7 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
         run: |
           if [ -z "$DATABASE_URL" ] || [ -z "$DISCORD_WEBHOOK_URL" ]; then
-            echo "DATABASE_URL or DISCORD_WEBHOOK_URL secret is not set; skipping daily digest."
+            echo "DATABASE_URL or DISCORD_WEBHOOK_URL secret is not set; skipping weekly digest."
             echo "ready=false" >> "$GITHUB_OUTPUT"
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
@@ -41,7 +42,7 @@ jobs:
         if: steps.check.outputs.ready == 'true'
         run: uv sync --frozen
 
-      - name: Send daily digest to Discord
+      - name: Send weekly digest to Discord
         if: steps.check.outputs.ready == 'true'
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}

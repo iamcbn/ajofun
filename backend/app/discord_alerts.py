@@ -19,6 +19,8 @@ _ALLOWED_DISCORD_HOSTS = frozenset(
 )
 _COLOR_OK = 0x2E7D32
 _COLOR_ALERT = 0xC62828
+_TRANSIENT_HEALTH_STATUSES = frozenset({502, 503, 504})
+_COLD_START_THRESHOLD_SECONDS = 3.0
 
 
 def validate_discord_webhook_url(url: str) -> str:
@@ -162,8 +164,8 @@ def collect_aggregate_metrics(db: DbConnection) -> dict[str, int | float]:
               COUNT(*) FILTER (WHERE status = 'drawn')::int AS exchanges_drawn,
               COUNT(*) FILTER (WHERE status = 'completed')::int AS exchanges_completed,
               COUNT(*) FILTER (WHERE participant_count >= 3)::int AS exchanges_3plus,
-              COUNT(*) FILTER (WHERE created_at >= now() - interval '24 hours')::int AS exchanges_created_24h,
-              COUNT(*) FILTER (WHERE drawn_at >= now() - interval '24 hours')::int AS exchanges_drawn_24h,
+              COUNT(*) FILTER (WHERE created_at >= now() - interval '7 days')::int AS exchanges_created_7d,
+              COUNT(*) FILTER (WHERE drawn_at >= now() - interval '7 days')::int AS exchanges_drawn_7d,
               COUNT(DISTINCT organizer_id)::int AS hosts_total,
               COALESCE(SUM(assignment_count), 0)::int AS assignments_total,
               COALESCE(SUM(revealed_count), 0)::int AS assignments_revealed,
@@ -178,7 +180,7 @@ def collect_aggregate_metrics(db: DbConnection) -> dict[str, int | float]:
             """
             SELECT
               COUNT(*)::int AS participants_total,
-              COUNT(*) FILTER (WHERE p.joined_at >= now() - interval '24 hours')::int AS participants_joined_24h,
+              COUNT(*) FILTER (WHERE p.joined_at >= now() - interval '7 days')::int AS participants_joined_7d,
               COUNT(*) FILTER (WHERE jsonb_array_length(p.wishlist_items) > 0)::int AS participants_with_wishlist,
               (
                 SELECT COUNT(DISTINCT p2.user_id)::int
@@ -229,7 +231,7 @@ def collect_aggregate_metrics(db: DbConnection) -> dict[str, int | float]:
         "hosts_total": int(ex_row.get("hosts_total", 0) or 0),
         "guests_became_hosts": int(part_row.get("guests_became_hosts", 0) or 0),
         "participants_total": participants_total,
-        "participants_joined_24h": int(part_row.get("participants_joined_24h", 0) or 0),
+        "participants_joined_7d": int(part_row.get("participants_joined_7d", 0) or 0),
         "participants_with_wishlist": participants_with_wishlist,
         "wishlist_fill_pct": _pct(participants_with_wishlist, participants_total),
         "exchanges_total": exchanges_total,
@@ -237,8 +239,8 @@ def collect_aggregate_metrics(db: DbConnection) -> dict[str, int | float]:
         "exchanges_drawn": exchanges_drawn,
         "exchanges_completed": exchanges_completed,
         "exchanges_3plus": int(ex_row.get("exchanges_3plus", 0) or 0),
-        "exchanges_created_24h": int(ex_row.get("exchanges_created_24h", 0) or 0),
-        "exchanges_drawn_24h": int(ex_row.get("exchanges_drawn_24h", 0) or 0),
+        "exchanges_created_7d": int(ex_row.get("exchanges_created_7d", 0) or 0),
+        "exchanges_drawn_7d": int(ex_row.get("exchanges_drawn_7d", 0) or 0),
         "assignments_total": assignments_total,
         "assignments_revealed": assignments_revealed,
         "qa_active_exchanges": qa_active_exchanges,
@@ -250,8 +252,17 @@ def collect_aggregate_metrics(db: DbConnection) -> dict[str, int | float]:
     }
 
 
-def check_health_url(health_url: str, *, timeout: float = 10.0) -> tuple[bool, str]:
-    """Ping a backend /api/health URL without raising."""
+def check_health_url(
+    health_url: str,
+    *,
+    timeout: float = 45.0,
+    max_attempts: int = 3,
+    retry_delay: float = 5.0,
+    cold_start_threshold: float = _COLD_START_THRESHOLD_SECONDS,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+) -> tuple[bool, str]:
+    """Ping a backend /api/health URL with cold-start tolerance and specific failure diagnostics."""
     cleaned = health_url.strip()
     parsed = urlparse(cleaned)
     host = (parsed.hostname or "").lower()
@@ -259,33 +270,82 @@ def check_health_url(health_url: str, *, timeout: float = 10.0) -> tuple[bool, s
     if parsed.scheme != "https" and not is_local_http:
         return False, "DOWN (invalid health URL)"
 
-    started = time.monotonic()
-    try:
-        resp = httpx.get(cleaned, timeout=timeout, follow_redirects=False)
-        elapsed_ms = int((time.monotonic() - started) * 1000)
+    attempts = max(1, max_attempts)
+    overall_started = clock()
+
+    for attempt in range(1, attempts + 1):
+        attempt_started = clock()
+        try:
+            resp = httpx.get(cleaned, timeout=timeout, follow_redirects=False)
+        except httpx.TimeoutException:
+            if attempt < attempts:
+                sleep(retry_delay)
+                continue
+            elapsed_s = max(1, round(clock() - overall_started))
+            return False, f"DOWN (timed out after {elapsed_s}s)"
+        except httpx.ConnectError:
+            if attempt < attempts:
+                sleep(retry_delay)
+                continue
+            return False, "DOWN (DNS/connection failed)"
+        except httpx.HTTPError as exc:
+            if attempt < attempts:
+                sleep(retry_delay)
+                continue
+            return False, f"DOWN ({type(exc).__name__})"
+
+        if resp.status_code in _TRANSIENT_HEALTH_STATUSES:
+            if attempt < attempts:
+                sleep(retry_delay)
+                continue
+            return False, f"DOWN (HTTP {resp.status_code} after {attempts} attempts)"
+
         if resp.status_code != 200:
+            if 300 <= resp.status_code < 400:
+                return False, f"DOWN (HTTP {resp.status_code} redirect)"
             return False, f"DOWN (HTTP {resp.status_code})"
-        body = resp.json()
+
+        try:
+            body = resp.json()
+        except ValueError:
+            return False, "DOWN (non-JSON response)"
+
         if not isinstance(body, dict) or body.get("status") != "ok":
             return False, "DOWN (bad payload)"
-    except (httpx.HTTPError, ValueError):
-        return False, "DOWN (unreachable)"
 
-    return True, f"OK ({elapsed_ms}ms)"
+        attempt_elapsed = clock() - attempt_started
+        if attempt == 1 and attempt_elapsed < cold_start_threshold:
+            return True, f"OK ({int(attempt_elapsed * 1000)}ms)"
+
+        cold_s = clock() - overall_started
+        warm_started = clock()
+        try:
+            warm_resp = httpx.get(cleaned, timeout=10.0, follow_redirects=False)
+            warm_ms = int((clock() - warm_started) * 1000)
+            if warm_resp.status_code == 200:
+                warm_body = warm_resp.json()
+                if isinstance(warm_body, dict) and warm_body.get("status") == "ok":
+                    return True, f"OK (cold start {cold_s:.1f}s, warm {warm_ms}ms)"
+        except (httpx.HTTPError, ValueError):
+            pass
+
+        return True, f"OK (cold start {cold_s:.1f}s)"
+
+    return False, "DOWN (unreachable)"
 
 
-def format_daily_digest_embed(
+def format_weekly_digest_embed(
     metrics: dict[str, int | float],
     *,
     health_status: tuple[bool, str] | None = None,
 ) -> dict[str, Any]:
-    """Build a compact 6-line aggregate Discord embed for daily product tracking."""
+    """Build a compact 6-line aggregate Discord embed for weekly product tracking."""
     drawn_total = int(metrics["exchanges_drawn"]) + int(metrics["exchanges_completed"])
     lines = [
         (
             f"**Users:** {metrics['users_total']} "
             f"({metrics['verified_pct']}% verified) · "
-            f"**Participants:** {metrics['participants_total']} (+{metrics['participants_joined_24h']} 24h)"
+            f"**Participants:** {metrics['participants_total']} (+{metrics['participants_joined_7d']} 7d)"
         ),
         (
             f"**Hosts:** {metrics['hosts_total']} · "
@@ -295,7 +355,7 @@ def format_daily_digest_embed(
             f"**Exchanges:** {metrics['exchanges_total']} total "
             f"({metrics['exchanges_open']} open · {metrics['exchanges_drawn']} drawn · "
             f"{metrics['exchanges_completed']} completed) · "
-            f"+{metrics['exchanges_created_24h']} created / +{metrics['exchanges_drawn_24h']} drawn (24h)"
+            f"+{metrics['exchanges_created_7d']} created / +{metrics['exchanges_drawn_7d']} drawn (7d)"
         ),
         (
             f"**Funnel:** {metrics['exchanges_3plus']} ≥3 joined → "
@@ -311,19 +371,19 @@ def format_daily_digest_embed(
 
     color = _COLOR_ALERT if (health_status is not None and not health_status[0]) else _COLOR_OK
     return {
-        "title": "Àjọfún Daily Digest",
+        "title": "Àjọfún Weekly Digest",
         "color": color,
         "description": "\n".join(lines),
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
 
-def run_daily_digest(
+def run_weekly_digest(
     *,
     webhook_url: str | None = None,
     health_url: str | None = None,
 ) -> bool:
-    """Collect zero-PII aggregate metrics and post the daily digest embed to Discord."""
+    """Collect zero-PII aggregate metrics and post the weekly digest embed to Discord."""
     target_webhook = (
         webhook_url if webhook_url is not None else get_settings().discord_webhook_url
     ).strip()
@@ -337,16 +397,16 @@ def run_daily_digest(
     ).strip()
     health_status = check_health_url(target_health) if target_health else None
 
-    embed = format_daily_digest_embed(metrics, health_status=health_status)
+    embed = format_weekly_digest_embed(metrics, health_status=health_status)
     return send_discord_embed(target_webhook, embed, timeout=10.0)
 
 
 if __name__ == "__main__":
     try:
-        ok = run_daily_digest()
+        ok = run_weekly_digest()
     except Exception as exc:
-        print(f"Daily digest failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(f"Weekly digest failed: {type(exc).__name__}: {exc}", file=sys.stderr)
         sys.exit(1)
     if not ok:
-        print("Daily digest failed: Discord webhook returned non-2xx.", file=sys.stderr)
+        print("Weekly digest failed: Discord webhook returned non-2xx.", file=sys.stderr)
         sys.exit(1)

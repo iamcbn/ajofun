@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -12,8 +13,9 @@ from app.config import Settings
 from app.db import get_db
 from app.discord_alerts import (
     ErrorAlertLimiter,
+    check_health_url,
     collect_aggregate_metrics,
-    format_daily_digest_embed,
+    format_weekly_digest_embed,
     validate_discord_webhook_url,
 )
 
@@ -68,7 +70,7 @@ def test_error_alert_limiter_cooldown_and_cap() -> None:
     assert k1 not in limiter._seen
 
 
-def test_format_daily_digest_embed() -> None:
+def test_format_weekly_digest_embed() -> None:
     metrics: dict[str, int | float] = {
         "users_total": 42,
         "users_verified": 38,
@@ -76,7 +78,7 @@ def test_format_daily_digest_embed() -> None:
         "hosts_total": 9,
         "guests_became_hosts": 3,
         "participants_total": 35,
-        "participants_joined_24h": 6,
+        "participants_joined_7d": 6,
         "participants_with_wishlist": 28,
         "wishlist_fill_pct": 80.0,
         "exchanges_total": 10,
@@ -84,8 +86,8 @@ def test_format_daily_digest_embed() -> None:
         "exchanges_drawn": 5,
         "exchanges_completed": 2,
         "exchanges_3plus": 8,
-        "exchanges_created_24h": 2,
-        "exchanges_drawn_24h": 1,
+        "exchanges_created_7d": 2,
+        "exchanges_drawn_7d": 1,
         "assignments_total": 25,
         "assignments_revealed": 20,
         "qa_active_exchanges": 4,
@@ -96,14 +98,16 @@ def test_format_daily_digest_embed() -> None:
         "thank_you_rate_pct": 50.0,
     }
 
-    ok_embed = format_daily_digest_embed(metrics, health_status=(True, "OK (45ms)"))
-    assert ok_embed["title"] == "Àjọfún Daily Digest"
+    ok_embed = format_weekly_digest_embed(metrics, health_status=(True, "OK (45ms)"))
+    assert ok_embed["title"] == "Àjọfún Weekly Digest"
     assert ok_embed["color"] == 0x2E7D32
     assert "42 (90.5% verified)" in ok_embed["description"]
+    assert "(+6 7d)" in ok_embed["description"]
+    assert "+2 created / +1 drawn (7d)" in ok_embed["description"]
     assert "8 ≥3 joined → 7 drawn (70.0%)" in ok_embed["description"]
     assert "API Health:** OK (45ms)" in ok_embed["description"]
 
-    down_embed = format_daily_digest_embed(metrics, health_status=(False, "DOWN (HTTP 503)"))
+    down_embed = format_weekly_digest_embed(metrics, health_status=(False, "DOWN (HTTP 503)"))
     assert down_embed["color"] == 0xC62828
     assert "API Health:** DOWN (HTTP 503)" in down_embed["description"]
 
@@ -141,8 +145,8 @@ def test_collect_aggregate_metrics_with_and_without_neon_auth_table() -> None:
         "exchanges_drawn": 2,
         "exchanges_completed": 1,
         "exchanges_3plus": 3,
-        "exchanges_created_24h": 1,
-        "exchanges_drawn_24h": 1,
+        "exchanges_created_7d": 1,
+        "exchanges_drawn_7d": 1,
         "hosts_total": 3,
         "assignments_total": 10,
         "assignments_revealed": 8,
@@ -151,7 +155,7 @@ def test_collect_aggregate_metrics_with_and_without_neon_auth_table() -> None:
     }
     part_row = {
         "participants_total": 12,
-        "participants_joined_24h": 3,
+        "participants_joined_7d": 3,
         "participants_with_wishlist": 9,
         "guests_became_hosts": 1,
     }
@@ -168,6 +172,9 @@ def test_collect_aggregate_metrics_with_and_without_neon_auth_table() -> None:
     assert m1["users_total"] == 20
     assert m1["users_verified"] == 17
     assert m1["verified_pct"] == 85.0
+    assert m1["participants_joined_7d"] == 3
+    assert m1["exchanges_created_7d"] == 1
+    assert m1["exchanges_drawn_7d"] == 1
     assert m1["drawn_rate_pct"] == 75.0
     assert m1["reveal_rate_pct"] == 80.0
     assert m1["qa_adoption_pct"] == 66.7
@@ -180,6 +187,219 @@ def test_collect_aggregate_metrics_with_and_without_neon_auth_table() -> None:
     assert m2["users_total"] == 0
     assert m2["users_verified"] == 0
     assert m2["verified_pct"] == 0.0
+
+
+class _FakeHealthResponse:
+    def __init__(self, status_code: int, body: Any = None, *, json_error: bool = False) -> None:
+        self.status_code = status_code
+        self._body = body
+        self._json_error = json_error
+
+    def json(self) -> Any:
+        if self._json_error:
+            raise ValueError("Invalid JSON")
+        return self._body
+
+
+def _make_fake_health_runner(
+    monkeypatch: pytest.MonkeyPatch,
+    steps: list[tuple[float, _FakeHealthResponse | Exception]],
+) -> tuple[list[dict[str, Any]], list[float], Callable[[], float], Callable[[float], None]]:
+    now = [100.0]
+    calls: list[dict[str, Any]] = []
+    sleeps: list[float] = []
+    queue = list(steps)
+
+    def fake_clock() -> float:
+        return now[0]
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    def fake_get(url: str, *, timeout: float, follow_redirects: bool) -> _FakeHealthResponse:
+        calls.append(
+            {
+                "url": url,
+                "timeout": timeout,
+                "follow_redirects": follow_redirects,
+            }
+        )
+        duration, outcome = queue.pop(0)
+        now[0] += duration
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(discord_alerts.httpx, "get", fake_get)
+    return calls, sleeps, fake_clock, fake_sleep
+
+
+def test_check_health_url_warm_ok(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls, sleeps, fake_clock, fake_sleep = _make_fake_health_runner(
+        monkeypatch,
+        [(0.125, _FakeHealthResponse(200, {"status": "ok"}))],
+    )
+
+    ok, label = check_health_url(
+        "https://api.example.com/api/health",
+        sleep=fake_sleep,
+        clock=fake_clock,
+    )
+
+    assert ok is True
+    assert label == "OK (125ms)"
+    assert len(calls) == 1
+    assert calls[0]["follow_redirects"] is False
+    assert sleeps == []
+
+
+def test_check_health_url_slow_single_cold_start_runs_warm_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls, sleeps, fake_clock, fake_sleep = _make_fake_health_runner(
+        monkeypatch,
+        [
+            (18.4, _FakeHealthResponse(200, {"status": "ok"})),
+            (0.125, _FakeHealthResponse(200, {"status": "ok"})),
+        ],
+    )
+
+    ok, label = check_health_url(
+        "https://api.example.com/api/health",
+        sleep=fake_sleep,
+        clock=fake_clock,
+    )
+
+    assert ok is True
+    assert label == "OK (cold start 18.4s, warm 125ms)"
+    assert len(calls) == 2
+    assert all(call["follow_redirects"] is False for call in calls)
+    assert sleeps == []
+
+
+def test_check_health_url_recovers_after_timeout_and_503(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls, sleeps, fake_clock, fake_sleep = _make_fake_health_runner(
+        monkeypatch,
+        [
+            (45.0, httpx.ReadTimeout("timed out")),
+            (1.0, _FakeHealthResponse(503)),
+            (2.5, _FakeHealthResponse(200, {"status": "ok"})),
+            (0.125, _FakeHealthResponse(200, {"status": "ok"})),
+        ],
+    )
+
+    ok, label = check_health_url(
+        "https://api.example.com/api/health",
+        sleep=fake_sleep,
+        clock=fake_clock,
+    )
+
+    assert ok is True
+    assert label == "OK (cold start 58.5s, warm 125ms)"
+    assert len(calls) == 4
+    assert sleeps == [5.0, 5.0]
+
+
+def test_check_health_url_exhausted_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls, sleeps, fake_clock, fake_sleep = _make_fake_health_runner(
+        monkeypatch,
+        [
+            (45.0, httpx.ReadTimeout("t1")),
+            (45.0, httpx.ReadTimeout("t2")),
+            (45.0, httpx.ReadTimeout("t3")),
+        ],
+    )
+    ok, label = check_health_url(
+        "https://api.example.com/api/health",
+        sleep=fake_sleep,
+        clock=fake_clock,
+    )
+    assert ok is False
+    assert label == "DOWN (timed out after 145s)"
+    assert len(calls) == 3
+    assert sleeps == [5.0, 5.0]
+
+    calls, sleeps, fake_clock, fake_sleep = _make_fake_health_runner(
+        monkeypatch,
+        [
+            (0.2, httpx.ConnectError("dns fail")),
+            (0.2, httpx.ConnectError("dns fail")),
+            (0.2, httpx.ConnectError("dns fail")),
+        ],
+    )
+    ok, label = check_health_url(
+        "https://api.example.com/api/health",
+        sleep=fake_sleep,
+        clock=fake_clock,
+    )
+    assert ok is False
+    assert label == "DOWN (DNS/connection failed)"
+    assert len(calls) == 3
+    assert sleeps == [5.0, 5.0]
+
+    calls, sleeps, fake_clock, fake_sleep = _make_fake_health_runner(
+        monkeypatch,
+        [
+            (0.5, _FakeHealthResponse(503)),
+            (0.5, _FakeHealthResponse(503)),
+            (0.5, _FakeHealthResponse(503)),
+        ],
+    )
+    ok, label = check_health_url(
+        "https://api.example.com/api/health",
+        sleep=fake_sleep,
+        clock=fake_clock,
+    )
+    assert ok is False
+    assert label == "DOWN (HTTP 503 after 3 attempts)"
+    assert len(calls) == 3
+    assert sleeps == [5.0, 5.0]
+
+
+@pytest.mark.parametrize(
+    ("steps", "expected_label"),
+    [
+        ([(0.1, _FakeHealthResponse(404))], "DOWN (HTTP 404)"),
+        ([(0.1, _FakeHealthResponse(301))], "DOWN (HTTP 301 redirect)"),
+        ([(0.1, _FakeHealthResponse(200, json_error=True))], "DOWN (non-JSON response)"),
+        ([(0.1, _FakeHealthResponse(200, {"status": "degraded"}))], "DOWN (bad payload)"),
+    ],
+)
+def test_check_health_url_fails_fast_without_retrying(
+    monkeypatch: pytest.MonkeyPatch,
+    steps: list[tuple[float, _FakeHealthResponse]],
+    expected_label: str,
+) -> None:
+    calls, sleeps, fake_clock, fake_sleep = _make_fake_health_runner(monkeypatch, steps)
+
+    ok, label = check_health_url(
+        "https://api.example.com/api/health",
+        sleep=fake_sleep,
+        clock=fake_clock,
+    )
+
+    assert ok is False
+    assert label == expected_label
+    assert len(calls) == 1
+    assert sleeps == []
+
+
+def test_check_health_url_rejects_non_https_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls, sleeps, fake_clock, fake_sleep = _make_fake_health_runner(monkeypatch, [])
+
+    ok, label = check_health_url(
+        "http://api.example.com/api/health",
+        sleep=fake_sleep,
+        clock=fake_clock,
+    )
+
+    assert ok is False
+    assert label == "DOWN (invalid health URL)"
+    assert calls == []
+    assert sleeps == []
 
 
 def test_unhandled_500_sends_pii_free_discord_alert_and_4xx_does_not(
