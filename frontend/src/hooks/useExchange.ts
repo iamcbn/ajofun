@@ -3,18 +3,24 @@ import {
   ApiError,
   sendQaMessage,
   sendThankYou,
+  submitFunRating,
   subscribeQaStream,
   withFreshTokenRetry,
 } from '../lib/api';
 import { subscribeLocalDebug } from '../lib/localDebugStore';
 import { DataApiError, neonDataApi } from '../lib/neon';
-import { detectIdentityLeak, validateThankYouInput } from '../lib/validation';
+import {
+  detectIdentityLeak,
+  validateFunRatingInput,
+  validateThankYouInput,
+} from '../lib/validation';
 import type {
   AnonymousMessage,
   AnonymousSenderRole,
   Assignment,
   Exchange,
   Exclusion,
+  FunRating,
   Participant,
   ThankYouNote,
   ThankYouReaction,
@@ -56,6 +62,7 @@ export function useExchange(exchangeId: string | undefined) {
   const [myAssignment, setMyAssignment] = useState<Assignment | null>(null);
   const [messages, setMessages] = useState<AnonymousMessage[]>([]);
   const [thankYouNotes, setThankYouNotes] = useState<ThankYouNote[]>([]);
+  const [myFunRating, setMyFunRating] = useState<FunRating | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,6 +93,7 @@ export function useExchange(exchangeId: string | undefined) {
         setMyAssignment(null);
         setMessages([]);
         setThankYouNotes([]);
+        setMyFunRating(null);
         setError('Exchange not found or you do not have access.');
         return;
       }
@@ -133,6 +141,7 @@ export function useExchange(exchangeId: string | undefined) {
         setMyAssignment(null);
         setMessages([]);
         setThankYouNotes([]);
+        setMyFunRating(null);
         setError('Exchange not found or you do not have access.');
         return;
       }
@@ -152,6 +161,15 @@ export function useExchange(exchangeId: string | undefined) {
         throw messagesResult.reason;
       }
 
+      let loadedFunRating: FunRating | null = null;
+      if (drawn && ex.enable_fun_ratings) {
+        loadedFunRating = await neonDataApi
+          .selectSingle<FunRating>('fun_ratings', {
+            eq: { exchange_id: exchangeId },
+          })
+          .catch(() => null);
+      }
+
       loadedExchangeIdRef.current = exchangeId;
       setExchange(ex);
       setParticipants(membersResult.value);
@@ -167,6 +185,7 @@ export function useExchange(exchangeId: string | undefined) {
       setThankYouNotes(
         drawn && thankYouResult.status === 'fulfilled' ? thankYouResult.value : [],
       );
+      setMyFunRating(loadedFunRating);
     } catch (loadErr) {
       setError(loadErr instanceof Error ? loadErr.message : 'Unable to load exchange.');
     } finally {
@@ -517,6 +536,18 @@ export function useExchange(exchangeId: string | undefined) {
     [exchangeId, getAccessToken, user],
   );
 
+  const submitFunRatingNote = useCallback(
+    async (stars: number | null, banter: string, voteCompile: boolean | null) => {
+      if (!exchangeId || !user) return;
+      const validated = validateFunRatingInput(stars, banter, voteCompile);
+      const inserted = await withFreshTokenRetry(getAccessToken, (token) =>
+        submitFunRating(exchangeId, validated, token),
+      );
+      setMyFunRating(inserted);
+    },
+    [exchangeId, getAccessToken, user],
+  );
+
   const updateTargetParticipants = useCallback(
     async (target: number | null) => {
       if (!exchangeId) return;
@@ -544,6 +575,7 @@ export function useExchange(exchangeId: string | undefined) {
     incomingAssignmentId,
     receivedThankYou,
     sentThankYou,
+    myFunRating,
     loading: loading || authLoading,
     refreshing,
     error,
@@ -556,5 +588,6 @@ export function useExchange(exchangeId: string | undefined) {
     unsealAssignment,
     sendAnonymousMessage,
     sendThankYouNote,
+    submitFunRatingNote,
   };
 }

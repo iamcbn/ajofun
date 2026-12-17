@@ -1,6 +1,7 @@
-import type { ThankYouReaction } from '../types/database';
+import type { FunRatingEntry, ThankYouReaction } from '../types/database';
 
 export const THANK_YOU_NOTE_MAX_LENGTH = 200;
+export const FUN_RATING_BANTER_MAX_LENGTH = 200;
 
 export const THANK_YOU_REACTIONS: ReadonlyArray<{
   value: ThankYouReaction;
@@ -36,6 +37,57 @@ export function validateThankYouInput(
     reaction: cleanReaction as ThankYouReaction,
     note: cleanNote,
   };
+}
+
+/**
+ * Validates and normalizes a fun Secret Santa star rating, required banter note, and Yes/No vote.
+ */
+export function validateFunRatingInput(
+  stars: number | null,
+  banter: string,
+  voteCompile: boolean | null,
+): { stars: number; banter: string; vote_compile: boolean } {
+  if (stars === null || !Number.isInteger(stars) || stars < 1 || stars > 5) {
+    throw new Error('Pick a star rating from 1 to 5.');
+  }
+  const cleanBanter = banter.trim();
+  if (!cleanBanter) {
+    throw new Error('Add a short banter or roast note for your Secret Santa.');
+  }
+  if (cleanBanter.length > FUN_RATING_BANTER_MAX_LENGTH) {
+    throw new Error(`Banter note must be ${FUN_RATING_BANTER_MAX_LENGTH} characters or fewer.`);
+  }
+  if (typeof voteCompile !== 'boolean') {
+    throw new Error('Vote Yes or No on compiling and sharing the group ranking.');
+  }
+  return {
+    stars,
+    banter: cleanBanter,
+    vote_compile: voteCompile,
+  };
+}
+
+function escapeCsvCell(raw: string | number): string {
+  const str = String(raw);
+  // Neutralize spreadsheet formula triggers before standard RFC 4180 quoting.
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
+/**
+ * Serializes compiled fun rating entries into an RFC-4180 CSV string.
+ */
+export function formatFunRatingsCsv(entries: ReadonlyArray<FunRatingEntry>): string {
+  const header = 'Rank,Recipient,Stars,Banter';
+  const rows = entries.map((entry) =>
+    [
+      escapeCsvCell(entry.rank),
+      escapeCsvCell(entry.recipient_name),
+      escapeCsvCell(entry.stars),
+      escapeCsvCell(entry.banter),
+    ].join(','),
+  );
+  return [header, ...rows].join('\r\n');
 }
 
 /**

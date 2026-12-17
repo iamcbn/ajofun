@@ -17,6 +17,7 @@ export interface Exchange {
   invite_code: string;
   organizer_id: string;
   status: ExchangeStatus;
+  enable_fun_ratings?: boolean;
   drawn_at: string | null;
   created_at: string;
 }
@@ -76,6 +77,33 @@ export interface ThankYouNote {
   reaction: ThankYouReaction;
   note: string;
   created_at: string;
+}
+
+export interface FunRating {
+  id: string;
+  exchange_id: string;
+  stars: number;
+  banter: string;
+  vote_compile: boolean;
+  created_at: string;
+}
+
+export interface FunRatingEntry {
+  rank: number;
+  recipient_name: string;
+  stars: number;
+  banter: string;
+  created_at: string;
+}
+
+export interface FunRatingSummary {
+  exchange_id: string;
+  total_participants: number;
+  submitted_count: number;
+  yes_count: number;
+  no_count: number;
+  unlocked: boolean;
+  entries: FunRatingEntry[];
 }
 
 export interface InvitePreview {

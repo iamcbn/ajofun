@@ -17,6 +17,10 @@ from app.schemas import (
     AnonymousMessageCreateRequest,
     AnonymousMessageResponse,
     DrawResponse,
+    FunRatingCreateRequest,
+    FunRatingEntry,
+    FunRatingResponse,
+    FunRatingSummaryResponse,
     QaWebhookEventRequest,
     QaWebhookResponse,
     ResetDrawResponse,
@@ -242,6 +246,10 @@ def reset_exchange_draw(
 
             cur.execute(
                 "DELETE FROM public.anonymous_messages WHERE exchange_id = %s",
+                (exchange_id,),
+            )
+            cur.execute(
+                "DELETE FROM public.fun_ratings WHERE exchange_id = %s",
                 (exchange_id,),
             )
             cur.execute(
@@ -535,6 +543,183 @@ def send_thank_you_note(
         },
     )
     return ThankYouResponse(**inserted)
+
+
+@router.post(
+    "/{exchange_id}/fun-ratings",
+    response_model=FunRatingResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def submit_fun_rating(
+    exchange_id: UUID,
+    payload: FunRatingCreateRequest,
+    user: AuthenticatedUser = Depends(get_current_user),
+    db: DbConnection = Depends(get_db),
+) -> FunRatingResponse:
+    """Submit a one-time Secret Santa star rating, banter note, and compilation vote."""
+    with db.transaction():
+        with db.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, organizer_id, status, enable_fun_ratings
+                FROM public.exchanges
+                WHERE id = %s
+                """,
+                (exchange_id,),
+            )
+            exchange = cur.fetchone()
+            if exchange is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Exchange not found.",
+                )
+            if not exchange.get("enable_fun_ratings"):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Fun rankings are not enabled for this exchange.",
+                )
+            if exchange["status"] not in ("drawn", "completed"):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Fun rankings are only available after names are drawn.",
+                )
+
+            cur.execute(
+                """
+                SELECT id, giver_id
+                FROM public.assignments
+                WHERE exchange_id = %s AND recipient_id = %s
+                """,
+                (exchange_id, user.user_id),
+            )
+            if cur.fetchone() is None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="No incoming gift assignment found for this exchange.",
+                )
+
+            cur.execute(
+                """
+                SELECT id
+                FROM public.fun_ratings
+                WHERE exchange_id = %s AND recipient_user_id = %s
+                """,
+                (exchange_id, user.user_id),
+            )
+            if cur.fetchone() is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="You have already submitted your fun ranking for this exchange.",
+                )
+
+            cur.execute(
+                """
+                INSERT INTO public.fun_ratings (exchange_id, recipient_user_id, stars, banter, vote_compile)
+                VALUES (%s, %s, %s, %s, %s)
+                RETURNING id, exchange_id, stars, banter, vote_compile, created_at
+                """,
+                (
+                    exchange_id,
+                    user.user_id,
+                    payload.stars,
+                    payload.banter,
+                    payload.vote_compile,
+                ),
+            )
+            inserted = cur.fetchone()
+
+    return FunRatingResponse(**inserted)
+
+
+@router.get(
+    "/{exchange_id}/fun-ratings/summary",
+    response_model=FunRatingSummaryResponse,
+)
+def get_fun_rating_summary(
+    exchange_id: UUID,
+    user: AuthenticatedUser = Depends(get_current_user),
+    db: DbConnection = Depends(get_db),
+) -> FunRatingSummaryResponse:
+    """Return host-only majority vote tally and compiled rankings when Yes wins."""
+    with db.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, organizer_id, status, enable_fun_ratings
+            FROM public.exchanges
+            WHERE id = %s
+            """,
+            (exchange_id,),
+        )
+        exchange = cur.fetchone()
+        if exchange is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Exchange not found.",
+            )
+        if exchange["organizer_id"] != user.user_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the exchange organizer can view the compiled fun ranking.",
+            )
+        if not exchange.get("enable_fun_ratings"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Fun rankings are not enabled for this exchange.",
+            )
+        if exchange["status"] not in ("drawn", "completed"):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Fun rankings are only available after names are drawn.",
+            )
+
+        cur.execute(
+            "SELECT COUNT(*)::int AS participant_count FROM public.participants WHERE exchange_id = %s",
+            (exchange_id,),
+        )
+        participant_row = cur.fetchone()
+        total_participants = int(participant_row["participant_count"]) if participant_row else 0
+
+        # Never join assignments or expose giver_id: pairs remain strictly anonymous.
+        cur.execute(
+            """
+            SELECT fr.stars, fr.banter, fr.vote_compile, fr.created_at, p.display_name AS recipient_name
+            FROM public.fun_ratings fr
+            JOIN public.participants p
+              ON p.exchange_id = fr.exchange_id AND p.user_id = fr.recipient_user_id
+            WHERE fr.exchange_id = %s
+            ORDER BY fr.stars DESC, fr.created_at ASC
+            """,
+            (exchange_id,),
+        )
+        rows = cur.fetchall()
+
+    submitted_count = len(rows)
+    yes_count = sum(1 for row in rows if bool(row["vote_compile"]))
+    no_count = submitted_count - yes_count
+    unlocked = yes_count > no_count
+
+    entries: list[FunRatingEntry] = []
+    if unlocked:
+        entries = [
+            FunRatingEntry(
+                rank=idx + 1,
+                recipient_name=row["recipient_name"],
+                stars=int(row["stars"]),
+                banter=row["banter"],
+                created_at=row["created_at"],
+            )
+            for idx, row in enumerate(rows)
+        ]
+
+    return FunRatingSummaryResponse(
+        exchange_id=exchange_id,
+        total_participants=total_participants,
+        submitted_count=submitted_count,
+        yes_count=yes_count,
+        no_count=no_count,
+        unlocked=unlocked,
+        entries=entries,
+    )
 
 
 @router.post("/{exchange_id}/qa-webhook", response_model=QaWebhookResponse)

@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS public.exchanges (
   invite_code TEXT NOT NULL UNIQUE DEFAULT upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 8)),
   organizer_id TEXT NOT NULL DEFAULT auth.user_id(),
   status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'drawn', 'completed')),
+  enable_fun_ratings BOOLEAN NOT NULL DEFAULT false,
   drawn_at TIMESTAMPTZ,
   date_reminder_sent_on DATE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -42,6 +43,9 @@ ALTER TABLE public.exchanges
 
 ALTER TABLE public.exchanges
   ADD COLUMN IF NOT EXISTS date_reminder_sent_on DATE;
+
+ALTER TABLE public.exchanges
+  ADD COLUMN IF NOT EXISTS enable_fun_ratings BOOLEAN NOT NULL DEFAULT false;
 
 CREATE TABLE IF NOT EXISTS public.participants (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -104,6 +108,18 @@ CREATE TABLE IF NOT EXISTS public.thank_you_notes (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Deliberately omits giver_id and assignment_id so Secret Santa pairs stay anonymous.
+CREATE TABLE IF NOT EXISTS public.fun_ratings (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  exchange_id UUID NOT NULL REFERENCES public.exchanges(id) ON DELETE CASCADE,
+  recipient_user_id TEXT NOT NULL,
+  stars SMALLINT NOT NULL CHECK (stars BETWEEN 1 AND 5),
+  banter TEXT NOT NULL CHECK (char_length(trim(banter)) BETWEEN 1 AND 200),
+  vote_compile BOOLEAN NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  UNIQUE (exchange_id, recipient_user_id)
+);
+
 CREATE TABLE IF NOT EXISTS public.push_subscriptions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id TEXT NOT NULL DEFAULT auth.user_id(),
@@ -122,6 +138,7 @@ CREATE INDEX IF NOT EXISTS idx_assignments_exchange_giver ON public.assignments 
 CREATE INDEX IF NOT EXISTS idx_assignments_exchange_recipient ON public.assignments (exchange_id, recipient_id);
 CREATE INDEX IF NOT EXISTS idx_anon_messages_thread ON public.anonymous_messages (exchange_id, assignment_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_thank_you_notes_exchange ON public.thank_you_notes (exchange_id);
+CREATE INDEX IF NOT EXISTS idx_fun_ratings_exchange ON public.fun_ratings (exchange_id);
 CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user_id ON public.push_subscriptions (user_id);
 
 -- ============================================================================
@@ -685,6 +702,7 @@ ALTER TABLE public.exclusions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.assignments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.anonymous_messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.thank_you_notes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.fun_ratings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.push_subscriptions ENABLE ROW LEVEL SECURITY;
 
 -- exchanges policies
@@ -704,6 +722,7 @@ CREATE POLICY exchanges_insert ON public.exchanges
   WITH CHECK (
     organizer_id = auth.user_id()
     AND status = 'open'
+    AND enable_fun_ratings = false
     AND app_private.is_email_verified(auth.user_id())
   );
 
@@ -854,6 +873,13 @@ CREATE POLICY thank_you_notes_insert ON public.thank_you_notes
     AND app_private.is_assignment_recipient(assignment_id, auth.user_id())
   );
 
+-- fun_ratings policies (participants read only their own submission; writes & host summaries go via FastAPI)
+DROP POLICY IF EXISTS fun_ratings_select_own ON public.fun_ratings;
+CREATE POLICY fun_ratings_select_own ON public.fun_ratings
+  FOR SELECT
+  TO authenticated
+  USING (recipient_user_id = auth.user_id());
+
 -- push_subscriptions policies (strictly owner-only)
 DROP POLICY IF EXISTS push_subscriptions_select ON public.push_subscriptions;
 CREATE POLICY push_subscriptions_select ON public.push_subscriptions
@@ -885,6 +911,7 @@ REVOKE ALL ON TABLE public.exclusions FROM PUBLIC;
 REVOKE ALL ON TABLE public.assignments FROM PUBLIC;
 REVOKE ALL ON TABLE public.anonymous_messages FROM PUBLIC;
 REVOKE ALL ON TABLE public.thank_you_notes FROM PUBLIC;
+REVOKE ALL ON TABLE public.fun_ratings FROM PUBLIC;
 REVOKE ALL ON TABLE public.push_subscriptions FROM PUBLIC;
 
 -- Exchanges: clients cannot forge status or drawn_at via Data API
@@ -907,6 +934,9 @@ GRANT SELECT, INSERT ON public.anonymous_messages TO authenticated;
 
 -- Thank-you notes: append-only
 GRANT SELECT, INSERT ON public.thank_you_notes TO authenticated;
+
+-- Fun ratings: clients only read their own row; FastAPI enforces majority gate on summaries
+GRANT SELECT ON public.fun_ratings TO authenticated;
 
 -- Push subscriptions: users manage their own device endpoints
 GRANT SELECT, INSERT, DELETE ON public.push_subscriptions TO authenticated;

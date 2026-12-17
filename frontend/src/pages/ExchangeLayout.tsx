@@ -27,6 +27,7 @@ import type {
   Assignment,
   Exchange,
   Exclusion,
+  FunRating,
   Participant,
   ThankYouNote,
   ThankYouReaction,
@@ -45,6 +46,7 @@ export interface ExchangeOutletContext {
   incomingAssignmentId: string | null;
   receivedThankYou: ThankYouNote | null;
   sentThankYou: ThankYouNote | null;
+  myFunRating: FunRating | null;
   refreshing: boolean;
   liveStatus: LiveConnectionStatus;
   user: UserProfile;
@@ -72,6 +74,11 @@ export interface ExchangeOutletContext {
     body: string,
   ) => Promise<void>;
   sendThankYouNote: (reaction: ThankYouReaction, note: string) => Promise<void>;
+  submitFunRatingNote: (
+    stars: number | null,
+    banter: string,
+    voteCompile: boolean | null,
+  ) => Promise<void>;
 }
 
 export function useExchangeOutlet(): ExchangeOutletContext {
@@ -98,6 +105,7 @@ export function ExchangeLayout() {
     incomingAssignmentId,
     receivedThankYou,
     sentThankYou,
+    myFunRating,
     loading,
     refreshing,
     error,
@@ -110,6 +118,7 @@ export function ExchangeLayout() {
     unsealAssignment,
     sendAnonymousMessage,
     sendThankYouNote,
+    submitFunRatingNote,
   } = useExchange(id);
 
   useEffect(() => {
@@ -152,6 +161,7 @@ export function ExchangeLayout() {
       incomingAssignmentId,
       receivedThankYou,
       sentThankYou,
+      myFunRating,
       refreshing,
       liveStatus,
       user,
@@ -171,6 +181,7 @@ export function ExchangeLayout() {
       unsealAssignment,
       sendAnonymousMessage,
       sendThankYouNote,
+      submitFunRatingNote,
     };
   }, [
     addExclusion,
@@ -186,6 +197,7 @@ export function ExchangeLayout() {
     isOrganizer,
     liveStatus,
     myAssignment,
+    myFunRating,
     myParticipant,
     outgoingMessages,
     participants,
@@ -198,6 +210,7 @@ export function ExchangeLayout() {
     sendThankYouNote,
     sentThankYou,
     spotsRemaining,
+    submitFunRatingNote,
     targetCount,
     unsealAssignment,
     updateMyWishlist,

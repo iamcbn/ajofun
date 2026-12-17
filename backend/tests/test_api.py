@@ -158,6 +158,13 @@ class FakeCursor:
             ]
             return
 
+        if "DELETE FROM public.fun_ratings WHERE exchange_id = %s" in normalized_sql:
+            ex_id = params[0]
+            self.state["fun_ratings"] = [
+                r for r in self.state.get("fun_ratings", []) if r["exchange_id"] != ex_id
+            ]
+            return
+
         if "DELETE FROM public.assignments WHERE exchange_id = %s" in normalized_sql:
             ex_id = params[0]
             self.state["assignments"] = [
@@ -307,6 +314,65 @@ class FakeCursor:
             self._result = matched
             return
 
+        if "SELECT id, organizer_id, status, enable_fun_ratings FROM public.exchanges WHERE id = %s" in normalized_sql:
+            ex_id = params[0]
+            ex = self.state["exchanges"].get(ex_id)
+            if ex is not None:
+                self._result = [
+                    {
+                        "id": ex["id"],
+                        "organizer_id": ex["organizer_id"],
+                        "status": ex["status"],
+                        "enable_fun_ratings": ex.get("enable_fun_ratings", False),
+                    }
+                ]
+            return
+
+        if "SELECT id FROM public.fun_ratings WHERE exchange_id = %s AND recipient_user_id = %s" in normalized_sql:
+            ex_id, uid = params
+            for rating in self.state.get("fun_ratings", []):
+                if rating["exchange_id"] == ex_id and rating["recipient_user_id"] == uid:
+                    self._result = [{"id": rating["id"]}]
+                    break
+            return
+
+        if normalized_sql.startswith("INSERT INTO public.fun_ratings"):
+            ex_id, uid, stars, banter, vote_compile = params
+            row = {
+                "id": uuid4(),
+                "exchange_id": ex_id,
+                "recipient_user_id": uid,
+                "stars": stars,
+                "banter": banter,
+                "vote_compile": vote_compile,
+                "created_at": datetime.now(timezone.utc),
+            }
+            self.state.setdefault("fun_ratings", []).append(row)
+            self._result = [row]
+            return
+
+        if "FROM public.fun_ratings fr JOIN public.participants p" in normalized_sql:
+            ex_id = params[0]
+            names_by_user = {
+                p["user_id"]: p["display_name"]
+                for p in self.state["participants"].values()
+                if p["exchange_id"] == ex_id
+            }
+            rows = [
+                {
+                    "stars": r["stars"],
+                    "banter": r["banter"],
+                    "vote_compile": r["vote_compile"],
+                    "created_at": r["created_at"],
+                    "recipient_name": names_by_user[r["recipient_user_id"]],
+                }
+                for r in self.state.get("fun_ratings", [])
+                if r["exchange_id"] == ex_id and r["recipient_user_id"] in names_by_user
+            ]
+            rows.sort(key=lambda r: (-int(r["stars"]), r["created_at"]))
+            self._result = rows
+            return
+
         if normalized_sql == "SELECT user_id FROM public.participants WHERE exchange_id = %s":
             ex_id = params[0]
             self._result = [
@@ -373,6 +439,7 @@ def seeded_env() -> Generator[tuple[TestClient, dict, dict[str, AuthenticatedUse
                 "invite_code": "SNOW2026",
                 "organizer_id": organizer.user_id,
                 "status": "open",
+                "enable_fun_ratings": False,
                 "target_participants": None,
                 "drawn_at": None,
             }
@@ -382,6 +449,7 @@ def seeded_env() -> Generator[tuple[TestClient, dict, dict[str, AuthenticatedUse
         "assignments": [],
         "anonymous_messages": [],
         "thank_you_notes": [],
+        "fun_ratings": [],
         "push_subscriptions": {},
     }
 
@@ -1137,3 +1205,107 @@ def test_db_url_parsing_and_transaction_rollback() -> None:
             raise RuntimeError("boom")
     assert raw_err.commits == 0
     assert raw_err.rollbacks == 1
+
+
+def test_fun_ratings_majority_gate_and_anonymity(seeded_env) -> None:
+    client, state, users, ex_id = seeded_env
+    alice = AuthenticatedUser(user_id="user-alice", email="alice@example.com", name="Alice")
+
+    # Join guest and draw names
+    users["active"]["current"] = users["guest"]
+    assert client.post("/api/invites/SNOW2026/join", json={"display_name": "Guest"}).status_code == 200
+    users["active"]["current"] = users["organizer"]
+    assert client.post(f"/api/exchanges/{ex_id}/draw").status_code == 200
+
+    # Disabled exchange rejects both submit and summary
+    disabled_post = client.post(
+        f"/api/exchanges/{ex_id}/fun-ratings",
+        json={"stars": 5, "banter": "Awesome gift!", "vote_compile": True},
+    )
+    assert disabled_post.status_code == 403
+    disabled_get = client.get(f"/api/exchanges/{ex_id}/fun-ratings/summary")
+    assert disabled_get.status_code == 403
+
+    # Enable for this exchange only (DB-level flag)
+    state["exchanges"][ex_id]["enable_fun_ratings"] = True
+
+    # Invalid inputs fail validation
+    assert (
+        client.post(
+            f"/api/exchanges/{ex_id}/fun-ratings",
+            json={"stars": 6, "banter": "Too high", "vote_compile": True},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            f"/api/exchanges/{ex_id}/fun-ratings",
+            json={"stars": 4, "banter": "   ", "vote_compile": True},
+        ).status_code
+        == 422
+    )
+
+    # Non-organizer cannot access host summary
+    users["active"]["current"] = users["guest"]
+    assert client.get(f"/api/exchanges/{ex_id}/fun-ratings/summary").status_code == 403
+
+    # 1 Yes + 1 No -> tie stays locked (unlocked=False, entries=[])
+    assert (
+        client.post(
+            f"/api/exchanges/{ex_id}/fun-ratings",
+            json={"stars": 3, "banter": "Socks again? Classic.", "vote_compile": False},
+        ).status_code
+        == 201
+    )
+    # Duplicate submission blocked
+    assert (
+        client.post(
+            f"/api/exchanges/{ex_id}/fun-ratings",
+            json={"stars": 5, "banter": "Changed my mind", "vote_compile": True},
+        ).status_code
+        == 409
+    )
+
+    users["active"]["current"] = users["organizer"]
+    assert (
+        client.post(
+            f"/api/exchanges/{ex_id}/fun-ratings",
+            json={"stars": 5, "banter": "Best mug ever!", "vote_compile": True},
+        ).status_code
+        == 201
+    )
+    tie_summary = client.get(f"/api/exchanges/{ex_id}/fun-ratings/summary")
+    assert tie_summary.status_code == 200
+    assert tie_summary.json() == {
+        "exchange_id": str(ex_id),
+        "total_participants": 3,
+        "submitted_count": 2,
+        "yes_count": 1,
+        "no_count": 1,
+        "unlocked": False,
+        "entries": [],
+    }
+
+    # Alice votes Yes -> 2 Yes vs 1 No -> unlocked, sorted by stars DESC, recipient_name only
+    users["active"]["current"] = alice
+    assert (
+        client.post(
+            f"/api/exchanges/{ex_id}/fun-ratings",
+            json={"stars": 4, "banter": "Solid snack box!", "vote_compile": True},
+        ).status_code
+        == 201
+    )
+
+    users["active"]["current"] = users["organizer"]
+    unlocked_res = client.get(f"/api/exchanges/{ex_id}/fun-ratings/summary")
+    assert unlocked_res.status_code == 200
+    body = unlocked_res.json()
+    assert body["unlocked"] is True
+    assert body["yes_count"] == 2
+    assert body["no_count"] == 1
+    assert [e["rank"] for e in body["entries"]] == [1, 2, 3]
+    assert [e["recipient_name"] for e in body["entries"]] == ["Organizer", "Alice", "Guest"]
+    assert [e["stars"] for e in body["entries"]] == [5, 4, 3]
+    for entry in body["entries"]:
+        assert "giver_id" not in entry
+        assert "recipient_user_id" not in entry

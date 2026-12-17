@@ -164,3 +164,44 @@ class ThankYouResponse(BaseModel):
     reaction: str
     note: str
     created_at: datetime
+
+
+class FunRatingCreateRequest(BaseModel):
+    stars: int = Field(ge=1, le=5)
+    banter: str = Field(min_length=1, max_length=200)
+    vote_compile: bool
+
+    @field_validator("banter")
+    @classmethod
+    def clean_banter(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Banter note cannot be empty.")
+        return cleaned
+
+
+class FunRatingResponse(BaseModel):
+    id: UUID
+    exchange_id: UUID
+    stars: int
+    banter: str
+    vote_compile: bool
+    created_at: datetime
+
+
+class FunRatingEntry(BaseModel):
+    rank: int
+    recipient_name: str
+    stars: int
+    banter: str
+    created_at: datetime
+
+
+class FunRatingSummaryResponse(BaseModel):
+    exchange_id: UUID
+    total_participants: int
+    submitted_count: int
+    yes_count: int
+    no_count: int
+    unlocked: bool
+    entries: list[FunRatingEntry]

@@ -2,6 +2,8 @@ import type {
   AnonymousMessage,
   AnonymousSenderRole,
   DrawResponse,
+  FunRating,
+  FunRatingSummary,
   InvitePreview,
   JoinExchangeResponse,
   ResetDrawResponse,
@@ -277,6 +279,47 @@ export async function sendThankYou(
       Authorization: `Bearer ${accessToken}`,
     },
     body: JSON.stringify(payload),
+  });
+}
+
+export interface SubmitFunRatingPayload {
+  stars: number;
+  banter: string;
+  vote_compile: boolean;
+}
+
+export function submitFunRating(
+  exchangeId: string,
+  payload: SubmitFunRatingPayload,
+  accessToken: string,
+): Promise<FunRating> {
+  if (__LOCAL_DEBUG__) {
+    return Promise.reject(new ApiError('Fun rankings require the backend API.', 501));
+  }
+  const cleaned = encodeURIComponent(exchangeId);
+  return requestJson<FunRating>(`/api/exchanges/${cleaned}/fun-ratings`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchFunRatingSummary(
+  exchangeId: string,
+  accessToken: string,
+): Promise<FunRatingSummary> {
+  if (__LOCAL_DEBUG__) {
+    return Promise.reject(new ApiError('Fun rankings require the backend API.', 501));
+  }
+  const cleaned = encodeURIComponent(exchangeId);
+  return requestJson<FunRatingSummary>(`/api/exchanges/${cleaned}/fun-ratings/summary`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
   });
 }
 

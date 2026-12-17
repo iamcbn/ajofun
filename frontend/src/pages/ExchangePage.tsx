@@ -13,6 +13,7 @@ import {
 } from '../components/Icons';
 import { InviteShareCard } from '../components/InviteShareCard';
 import { ExchangeWaitingBanner } from '../components/LoadingPlaceholders';
+import { FunRatingCard, HostFunRatingsCard } from '../components/FunRatingCard';
 import { SendThankYouCard } from '../components/ThankYouCard';
 import { WishlistForm } from '../components/WishlistForm';
 import { resetDraw, triggerDraw, withFreshTokenRetry } from '../lib/api';
@@ -38,6 +39,7 @@ export function ExchangePage() {
     outgoingMessages,
     incomingMessages,
     sentThankYou,
+    myFunRating,
     liveStatus,
     user,
     isOrganizer,
@@ -54,6 +56,7 @@ export function ExchangePage() {
     addExclusion,
     removeExclusion,
     sendThankYouNote,
+    submitFunRatingNote,
   } = useExchangeOutlet();
 
   const wishlistSectionRef = useRef<HTMLElement>(null);
@@ -450,6 +453,19 @@ export function ExchangePage() {
           displayName={myParticipant.display_name}
           sentThankYou={sentThankYou}
           onSend={sendThankYouNote}
+        />
+      )}
+
+      {isDrawn && Boolean(exchange.enable_fun_ratings) && myParticipant && (
+        <FunRatingCard myFunRating={myFunRating} onSubmit={submitFunRatingNote} />
+      )}
+
+      {isDrawn && Boolean(exchange.enable_fun_ratings) && isOrganizer && (
+        <HostFunRatingsCard
+          exchangeId={exchange.id}
+          exchangeTitle={exchange.title}
+          getAccessToken={getAccessToken}
+          refreshTrigger={myFunRating?.id ?? null}
         />
       )}
 
