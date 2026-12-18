@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Generator
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import ssl
 import threading
@@ -259,6 +259,46 @@ class FakeCursor:
                 for sub in self.state["push_subscriptions"].values()
                 if sub["user_id"] in user_ids
             ]
+            return
+
+        if normalized_sql == "SELECT status FROM public.exchanges WHERE id = %s":
+            self._result = [{"status": self.state["exchanges"][params[0]]["status"]}]
+            return
+
+        if "FROM public.assignments WHERE exchange_id = %s" in normalized_sql and "COUNT(received_at)" in normalized_sql:
+            uid, ex_id = params
+            rows = [a for a in self.state["assignments"] if a["exchange_id"] == ex_id]
+            self._result = [
+                {
+                    "total_count": len(rows),
+                    "confirmed_count": sum(1 for a in rows if a.get("received_at")),
+                    "received": any(a.get("received_at") and a["recipient_id"] == uid for a in rows),
+                }
+            ]
+            return
+
+        if normalized_sql == "SELECT id FROM public.assignments WHERE exchange_id = %s AND recipient_id = %s":
+            ex_id, uid = params
+            self._result = [
+                {"id": a["id"]}
+                for a in self.state["assignments"]
+                if a["exchange_id"] == ex_id and a["recipient_id"] == uid
+            ][:1]
+            return
+
+        if normalized_sql.startswith("UPDATE public.assignments SET received_at = now()"):
+            ex_id, uid = params
+            for a in self.state["assignments"]:
+                if a["exchange_id"] == ex_id and a["recipient_id"] == uid and not a.get("received_at"):
+                    a["received_at"] = datetime.now(timezone.utc)
+            return
+
+        if normalized_sql.startswith("UPDATE public.exchanges e SET status = 'completed'"):
+            ex = self.state["exchanges"][params[0]]
+            rows = [a for a in self.state["assignments"] if a["exchange_id"] == ex["id"]]
+            due = ex["exchange_date"] is not None and ex["exchange_date"] + timedelta(days=7) <= date.today()
+            if ex["status"] == "drawn" and (due or all(a.get("received_at") for a in rows)):
+                ex["status"] = "completed"
             return
 
         if "SELECT id, giver_id FROM public.assignments WHERE exchange_id = %s AND recipient_id = %s" in normalized_sql:
@@ -1309,3 +1349,47 @@ def test_fun_ratings_majority_gate_and_anonymity(seeded_env) -> None:
     for entry in body["entries"]:
         assert "giver_id" not in entry
         assert "recipient_user_id" not in entry
+
+
+def test_receipt_confirmation_completes_exchange_without_organizer_override(seeded_env) -> None:
+    client, state, users, ex_id = seeded_env
+    users["active"]["current"] = users["guest"]
+    assert client.post("/api/invites/SNOW2026/join", json={"display_name": "Guest"}).status_code == 200
+    users["active"]["current"] = users["organizer"]
+    assert client.post(f"/api/exchanges/{ex_id}/draw").status_code == 200
+    url = f"/api/exchanges/{ex_id}/received"
+
+    # Organizer has no complete endpoint, and confirming only touches their own gift
+    assert client.post(f"/api/exchanges/{ex_id}/complete").status_code in (404, 405)
+    body = client.post(url).json()
+    assert (body["confirmed_count"], body["total_count"], body["received"]) == (1, 3, True)
+    assert client.post(url).json()["confirmed_count"] == 1  # idempotent
+    assert state["exchanges"][ex_id]["status"] == "drawn"
+
+    # Non-participant rejected
+    users["active"]["current"] = AuthenticatedUser(user_id="user-x", email="x@example.com", name="X")
+    assert client.post(url).status_code == 403
+
+    # Everyone confirmed -> completed (alice has no login in the fake; stamp her row directly)
+    for a in state["assignments"]:
+        if a["recipient_id"] == "user-alice":
+            a["received_at"] = datetime.now(timezone.utc)
+    users["active"]["current"] = users["guest"]
+    done = client.post(url).json()
+    assert done["status"] == "completed" and done["confirmed_count"] == 3
+    assert client.post(url).status_code == 409  # only while drawn
+
+
+def test_exchange_completes_seven_days_after_exchange_date_on_read(seeded_env) -> None:
+    client, state, users, ex_id = seeded_env
+    users["active"]["current"] = users["guest"]
+    assert client.post("/api/invites/SNOW2026/join", json={"display_name": "Guest"}).status_code == 200
+    users["active"]["current"] = users["organizer"]
+    assert client.post(f"/api/exchanges/{ex_id}/draw").status_code == 200
+    url = f"/api/exchanges/{ex_id}/received"
+
+    assert client.get(url).json()["status"] == "drawn"
+    state["exchanges"][ex_id]["exchange_date"] = date.today() - timedelta(days=6)
+    assert client.get(url).json()["status"] == "drawn"
+    state["exchanges"][ex_id]["exchange_date"] = date.today() - timedelta(days=7)
+    assert client.get(url).json()["status"] == "completed"

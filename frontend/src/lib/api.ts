@@ -6,6 +6,7 @@ import type {
   FunRatingSummary,
   InvitePreview,
   JoinExchangeResponse,
+  ReceiptStatus,
   ResetDrawResponse,
   ThankYouNote,
   ThankYouReaction,
@@ -16,6 +17,7 @@ import {
   debugFetchInvitePreview,
   debugInsert,
   debugJoinExchangeByCode,
+  debugReceipt,
   debugResetDraw,
   debugTriggerDraw,
 } from './localDebugStore';
@@ -209,6 +211,16 @@ export function resetDraw(exchangeId: string, accessToken: string): Promise<Rese
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
+  });
+}
+
+export function fetchReceiptStatus(exchangeId: string, accessToken: string, confirm = false): Promise<ReceiptStatus> {
+  if (__LOCAL_DEBUG__) {
+    return runDebugApi(() => debugReceipt(exchangeId, confirm));
+  }
+  return requestJson<ReceiptStatus>(`/api/exchanges/${encodeURIComponent(exchangeId)}/received`, {
+    method: confirm ? 'POST' : 'GET',
+    headers: { Authorization: `Bearer ${accessToken}` },
   });
 }
 

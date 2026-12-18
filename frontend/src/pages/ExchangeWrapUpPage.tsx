@@ -59,7 +59,7 @@ export function ExchangeWrapUpPage() {
   }
 
   return (
-    <div className="space-y-5">
+    <div className="divide-y divide-hairline rounded-xl border border-hairline bg-surface">
       {myParticipant && (
         <SendThankYouCard
           displayName={myParticipant.display_name}

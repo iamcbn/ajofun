@@ -23,6 +23,7 @@ from app.schemas import (
     FunRatingSummaryResponse,
     QaWebhookEventRequest,
     QaWebhookResponse,
+    ReceiptStatusResponse,
     ResetDrawResponse,
     ThankYouCreateRequest,
     ThankYouResponse,
@@ -77,6 +78,90 @@ def _verify_exchange_member_or_organizer(
                 detail="You do not have access to this exchange.",
             )
     return exchange
+
+
+def maybe_complete(cur, exchange_id: UUID) -> None:
+    """Complete a drawn exchange once every gift is confirmed or 7 days after exchange_date.
+
+    shortcut: evaluated lazily on read/confirm; a cron job would be the upgrade.
+    """
+    cur.execute(
+        """
+        UPDATE public.exchanges e SET status = 'completed', completed_at = now()
+        WHERE e.id = %s AND e.status = 'drawn' AND (
+          (e.exchange_date IS NOT NULL AND e.exchange_date + 7 <= current_date)
+          OR NOT EXISTS (
+            SELECT 1 FROM public.assignments a
+            WHERE a.exchange_id = e.id AND a.received_at IS NULL
+          )
+        )
+        """,
+        (exchange_id,),
+    )
+
+
+def _receipt_status(cur, exchange_id: UUID, user_id: str) -> ReceiptStatusResponse:
+    cur.execute("SELECT status FROM public.exchanges WHERE id = %s", (exchange_id,))
+    exchange = cur.fetchone()
+    cur.execute(
+        """
+        SELECT COUNT(*)::int AS total_count, COUNT(received_at)::int AS confirmed_count,
+               COALESCE(bool_or(received_at IS NOT NULL AND recipient_id = %s), false) AS received
+        FROM public.assignments WHERE exchange_id = %s
+        """,
+        (user_id, exchange_id),
+    )
+    counts = cur.fetchone()
+    return ReceiptStatusResponse(exchange_id=exchange_id, status=exchange["status"], **counts)
+
+
+@router.get("/{exchange_id}/received", response_model=ReceiptStatusResponse)
+def get_receipt_status(
+    exchange_id: UUID,
+    user: AuthenticatedUser = Depends(get_current_user),
+    db: DbConnection = Depends(get_db),
+) -> ReceiptStatusResponse:
+    """Gift-receipt progress; also lazily applies the 7-day completion rule."""
+    with db.transaction():
+        with db.cursor() as cur:
+            _verify_exchange_member_or_organizer(cur, exchange_id, user.user_id)
+            maybe_complete(cur, exchange_id)
+            return _receipt_status(cur, exchange_id, user.user_id)
+
+
+@router.post("/{exchange_id}/received", response_model=ReceiptStatusResponse)
+def confirm_gift_received(
+    exchange_id: UUID,
+    user: AuthenticatedUser = Depends(get_current_user),
+    db: DbConnection = Depends(get_db),
+) -> ReceiptStatusResponse:
+    """Receiver confirms their own gift arrived (idempotent). The organizer cannot complete."""
+    with db.transaction():
+        with db.cursor() as cur:
+            exchange = _verify_exchange_member_or_organizer(cur, exchange_id, user.user_id)
+            cur.execute(
+                "SELECT id FROM public.assignments WHERE exchange_id = %s AND recipient_id = %s",
+                (exchange_id, user.user_id),
+            )
+            if cur.fetchone() is None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="No incoming gift assignment found for this exchange.",
+                )
+            if exchange["status"] != "drawn":
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Gift receipt can only be confirmed while the exchange is in progress.",
+                )
+            cur.execute(
+                """
+                UPDATE public.assignments SET received_at = now()
+                WHERE exchange_id = %s AND recipient_id = %s AND received_at IS NULL
+                """,
+                (exchange_id, user.user_id),
+            )
+            maybe_complete(cur, exchange_id)
+            return _receipt_status(cur, exchange_id, user.user_id)
 
 
 @router.post("/{exchange_id}/draw", response_model=DrawResponse)

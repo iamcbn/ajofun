@@ -51,6 +51,8 @@ export function ExchangePage() {
     updateTargetParticipants,
     addExclusion,
     removeExclusion,
+    receipt,
+    confirmReceived,
   } = useExchangeOutlet();
 
   const wishlistSectionRef = useRef<HTMLElement>(null);
@@ -75,6 +77,8 @@ export function ExchangePage() {
   const [resetting, setResetting] = useState(false);
   const [mobileInviteOpen, setMobileInviteOpen] = useState(false);
   const [resetDisclosureOpen, setResetDisclosureOpen] = useState(false);
+  const [confirmingReceipt, setConfirmingReceipt] = useState(false);
+  const [receiptError, setReceiptError] = useState<string | null>(null);
 
   useEffect(() => {
     const timers = activeTimersRef.current;
@@ -210,6 +214,18 @@ export function ExchangePage() {
       if (opSeqRef.current === opSeq) {
         setResetting(false);
       }
+    }
+  };
+
+  const handleConfirmReceived = async () => {
+    setReceiptError(null);
+    setConfirmingReceipt(true);
+    try {
+      await confirmReceived();
+    } catch (err) {
+      setReceiptError(err instanceof Error ? err.message : 'Could not confirm receipt.');
+    } finally {
+      setConfirmingReceipt(false);
     }
   };
 
@@ -359,6 +375,41 @@ export function ExchangePage() {
             onJumpToWishlist={openWishlistEditor}
           />
         ))}
+
+      {isDrawn && receipt && receipt.total_count > 0 && (
+        <section
+          aria-label="Gift receipt"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-hairline bg-surface p-5"
+        >
+          <div className="space-y-1">
+            <h2 className="font-display text-lg font-semibold text-ink">
+              {isCompleted ? 'Exchange completed' : 'Gifts received'}
+            </h2>
+            <p className="text-xs text-ink-muted">
+              {receipt.confirmed_count} of {receipt.total_count} confirmed
+              {!isCompleted && ' · completes when everyone confirms or 7 days after the exchange date'}
+            </p>
+            {receiptError && (
+              <p role="alert" className="text-xs text-seal">
+                {receiptError}
+              </p>
+            )}
+          </div>
+          {!isCompleted && myParticipant && !receipt.received && (
+            <button
+              type="button"
+              disabled={confirmingReceipt}
+              onClick={() => void handleConfirmReceived()}
+              className="inline-flex h-10 shrink-0 items-center gap-2 rounded-md bg-pine px-4 text-sm font-medium text-white disabled:opacity-50"
+            >
+              {confirmingReceipt ? 'Confirming...' : 'I received my gift'}
+            </button>
+          )}
+          {!isCompleted && receipt.received && (
+            <span className="text-xs font-medium text-pine">You confirmed your gift</span>
+          )}
+        </section>
+      )}
 
       {isDrawn && (
         <section aria-label="Drawn exchange shortcuts" className="grid gap-4 sm:grid-cols-2">

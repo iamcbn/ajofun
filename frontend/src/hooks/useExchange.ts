@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
+  fetchReceiptStatus,
   sendQaMessage,
   sendThankYou,
   submitFunRating,
@@ -22,6 +23,7 @@ import type {
   Exclusion,
   FunRating,
   Participant,
+  ReceiptStatus,
   ThankYouNote,
   ThankYouReaction,
   WishlistItem,
@@ -63,6 +65,7 @@ export function useExchange(exchangeId: string | undefined) {
   const [messages, setMessages] = useState<AnonymousMessage[]>([]);
   const [thankYouNotes, setThankYouNotes] = useState<ThankYouNote[]>([]);
   const [myFunRating, setMyFunRating] = useState<FunRating | null>(null);
+  const [receipt, setReceipt] = useState<ReceiptStatus | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -97,6 +100,11 @@ export function useExchange(exchangeId: string | undefined) {
         setError('Exchange not found or you do not have access.');
         return;
       }
+
+      // Applies the lazy 7-day completion rule server-side before the exchange row is read.
+      const receiptStatus = await withFreshTokenRetry(getAccessToken, (token) =>
+        fetchReceiptStatus(exchangeId, token),
+      ).catch(() => null);
 
       const [
         exResult,
@@ -186,13 +194,14 @@ export function useExchange(exchangeId: string | undefined) {
         drawn && thankYouResult.status === 'fulfilled' ? thankYouResult.value : [],
       );
       setMyFunRating(loadedFunRating);
+      setReceipt(receiptStatus);
     } catch (loadErr) {
       setError(loadErr instanceof Error ? loadErr.message : 'Unable to load exchange.');
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [authLoading, exchangeId, user]);
+  }, [authLoading, exchangeId, getAccessToken, user]);
 
   useEffect(() => {
     void load();
@@ -536,6 +545,16 @@ export function useExchange(exchangeId: string | undefined) {
     [exchangeId, getAccessToken, user],
   );
 
+  const confirmReceived = useCallback(async () => {
+    if (!exchangeId) return;
+    setReceipt(
+      await withFreshTokenRetry(getAccessToken, (token) =>
+        fetchReceiptStatus(exchangeId, token, true),
+      ),
+    );
+    await load();
+  }, [exchangeId, getAccessToken, load]);
+
   const submitFunRatingNote = useCallback(
     async (stars: number | null, banter: string, voteCompile: boolean | null) => {
       if (!exchangeId || !user) return;
@@ -589,5 +608,7 @@ export function useExchange(exchangeId: string | undefined) {
     sendAnonymousMessage,
     sendThankYouNote,
     submitFunRatingNote,
+    receipt,
+    confirmReceived,
   };
 }

@@ -84,6 +84,14 @@ class DrawResponse(BaseModel):
     drawn_at: datetime
 
 
+class ReceiptStatusResponse(BaseModel):
+    exchange_id: UUID
+    status: str
+    confirmed_count: int
+    total_count: int
+    received: bool
+
+
 class ResetDrawResponse(BaseModel):
     exchange_id: UUID
     status: str

@@ -233,7 +233,7 @@ export function FunRatingCard({ myFunRating, onSubmit }: FunRatingCardProps) {
     return (
       <section
         aria-label="Submitted fun Secret Santa ranking"
-        className="rounded-xl border border-hairline bg-surface p-5 space-y-3"
+        className="p-5 space-y-3 sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -280,28 +280,28 @@ export function FunRatingCard({ myFunRating, onSubmit }: FunRatingCardProps) {
   return (
     <section
       aria-label="Secret Santa fun ranking"
-      className="rounded-xl border border-hairline bg-surface p-5 space-y-4"
+      className="p-5 space-y-4 sm:p-6"
     >
       <div className="space-y-1">
         <h2 className="font-display text-lg font-semibold text-ink">
-          Secret Santa fun ranking
+          Rate your Secret Santa
         </h2>
-        <p className="text-xs leading-relaxed text-ink-muted">
-          Fun group ranking (suggested by Omo): Vote Yes or No on compiling and sharing a playful
-          Secret Santa star ranking. Majority decides.
+        <p className="max-w-prose text-sm leading-relaxed text-ink-muted">
+          Give your gifter stars and a friendly roast. If most of the group votes yes, the host
+          compiles everyone&apos;s ratings into one shared ranking. Suggested by Omo.
         </p>
       </div>
 
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
         <div className="space-y-1.5">
-          <span className="block text-xs font-medium text-ink">
-            Rate your Secret Santa <span className="text-seal" aria-hidden="true">*</span>
+          <span className="block text-sm font-medium text-ink">
+            Your stars <span className="text-seal" aria-hidden="true">*</span>
           </span>
           <div
             role="group"
             aria-label="Rate your Secret Santa from 1 to 5 stars"
             aria-required="true"
-            className="flex items-center gap-1.5"
+            className="flex items-center gap-1"
           >
             {[1, 2, 3, 4, 5].map((value) => {
               const active = stars !== null && value <= stars;
@@ -316,10 +316,10 @@ export function FunRatingCard({ myFunRating, onSubmit }: FunRatingCardProps) {
                     setError(null);
                     setStars(value);
                   }}
-                  className={`inline-flex h-9 w-9 items-center justify-center rounded-md border transition-colors ${
+                  className={`inline-flex h-10 w-10 items-center justify-center rounded-md transition-[color,transform] duration-200 ease-out active:scale-90 ${
                     active
-                      ? 'border-amber-300 bg-amber-50 text-amber-500'
-                      : 'border-hairline bg-surface-subtle/50 text-ink-muted hover:border-amber-300 hover:text-amber-500'
+                      ? 'text-amber-500'
+                      : 'text-ink-muted/60 hover:scale-110 hover:text-amber-500'
                   }`}
                 >
                   <StarIcon filled={active} className="h-5 w-5" />
@@ -333,8 +333,8 @@ export function FunRatingCard({ myFunRating, onSubmit }: FunRatingCardProps) {
         </div>
 
         <div className="space-y-1.5">
-          <label htmlFor="fun-rating-banter" className="block text-xs font-medium text-ink">
-            Banter / roast your Secret Santa <span className="text-seal" aria-hidden="true">*</span>
+          <label htmlFor="fun-rating-banter" className="block text-sm font-medium text-ink">
+            Your roast <span className="text-seal" aria-hidden="true">*</span>
           </label>
           <textarea
             id="fun-rating-banter"
@@ -347,19 +347,19 @@ export function FunRatingCard({ myFunRating, onSubmit }: FunRatingCardProps) {
               setError(null);
               setBanter(e.target.value);
             }}
-            placeholder="Playful roast or banter about your gift..."
+            placeholder="What did you get? Be kind, be funny."
             className="w-full rounded-lg border border-hairline bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-muted focus:border-pine focus:outline-none focus:ring-1 focus:ring-pine"
           />
           <div className="flex justify-end">
-            <span className="text-xs text-ink-muted">
+            <span className="text-xs tabular-nums text-ink-muted">
               {banter.length}/{FUN_RATING_BANTER_MAX_LENGTH}
             </span>
           </div>
         </div>
 
         <div className="space-y-2 border-t border-hairline pt-3">
-          <span className="block text-xs font-medium text-ink">
-            Compile &amp; share the group ranking if majority votes Yes?{' '}
+          <span className="block text-sm font-medium text-ink">
+            Share the group ranking if most people vote yes?{' '}
             <span className="text-seal" aria-hidden="true">*</span>
           </span>
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -384,7 +384,7 @@ export function FunRatingCard({ myFunRating, onSubmit }: FunRatingCardProps) {
                       setError(null);
                       setVoteCompile(opt.value);
                     }}
-                    className={`rounded-full border px-4 py-1.5 text-xs font-medium transition-colors ${
+                    className={`rounded-full border px-4 py-1.5 text-sm font-medium transition-colors ${
                       selected
                         ? opt.value
                           ? 'border-pine bg-pine text-white'
@@ -401,7 +401,7 @@ export function FunRatingCard({ myFunRating, onSubmit }: FunRatingCardProps) {
             <button
               type="submit"
               disabled={!canSubmit}
-              className="inline-flex h-9 items-center gap-1.5 rounded-md bg-pine px-4 text-xs font-medium text-white transition-colors hover:bg-pine-hover disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-10 items-center gap-1.5 rounded-md bg-pine px-4 text-sm font-medium text-white transition-colors hover:bg-pine-hover disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:text-ink-muted"
             >
               {submitting && <SpinnerIcon className="h-3.5 w-3.5" aria-hidden="true" />}
               {submitting ? 'Submitting...' : 'Submit ranking'}
@@ -489,12 +489,15 @@ export function HostFunRatingsCard({
   return (
     <section
       aria-label="Host fun ranking summary"
-      className="rounded-xl border border-hairline bg-surface p-5 space-y-4"
+      className="p-5 space-y-4 sm:p-6"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-0.5">
           <h2 className="font-display text-lg font-semibold text-ink">
-            Fun ranking results (Host only)
+            Ranking results
+            <span className="ml-2 align-middle font-sans text-xs font-medium text-ink-muted">
+              Host only
+            </span>
           </h2>
           {summary && (
             <p className="text-xs text-ink-muted">

@@ -30,7 +30,7 @@ export function SendThankYouCard({
     return (
       <section
         aria-label="Sent thank-you note"
-        className="rounded-xl border border-hairline bg-surface p-5 space-y-2.5"
+        className="p-5 space-y-2.5 sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -74,15 +74,15 @@ export function SendThankYouCard({
   return (
     <section
       aria-label="Thank your Anonymous Gifter"
-      className="rounded-xl border border-hairline bg-surface p-5 space-y-4"
+      className="p-5 space-y-4 sm:p-6"
     >
       <div className="space-y-1">
         <h2 className="font-display text-lg font-semibold text-ink">
           Thank your Anonymous Gifter
         </h2>
-        <p className="text-xs text-ink-muted">
-          Signed as <strong className="font-medium text-ink">{displayName}</strong> &middot;
-          Optional one-time note
+        <p className="text-sm text-ink-muted">
+          Pick a reaction to send one private note, signed as{' '}
+          <strong className="font-medium text-ink">{displayName}</strong>.
         </p>
       </div>
 
@@ -104,7 +104,7 @@ export function SendThankYouCard({
                   setError(null);
                   setSelectedReaction((prev) => (prev === item.value ? null : item.value));
                 }}
-                className={`rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`rounded-full border px-3.5 py-1.5 text-sm font-medium transition-colors ${
                   active
                     ? 'border-pine bg-pine text-white'
                     : 'border-hairline bg-surface-subtle/60 text-ink hover:border-pine/40 hover:bg-surface-subtle'

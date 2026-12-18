@@ -8,6 +8,7 @@ import type {
   InvitePreview,
   JoinExchangeResponse,
   Participant,
+  ReceiptStatus,
   ResetDrawResponse,
   ThankYouNote,
   UserProfile,
@@ -1833,6 +1834,44 @@ export async function debugTriggerDraw(exchangeId: string): Promise<DrawResponse
     status: 'drawn',
     participant_count: userIds.length,
     drawn_at: nowIso,
+  };
+}
+
+export async function debugReceipt(exchangeId: string, confirm: boolean): Promise<ReceiptStatus> {
+  const state = loadState();
+  const uid = requireCurrentUser(state);
+  const exchange = state.exchanges.find((ex) => ex.id === exchangeId);
+  if (!exchange) {
+    throw new LocalDebugError('Exchange not found.', 404);
+  }
+  const rows = state.assignments.filter((asgn) => asgn.exchange_id === exchangeId);
+  const mine = rows.find((asgn) => asgn.recipient_id === uid);
+  if (confirm) {
+    if (!mine) {
+      throw new LocalDebugError('No incoming gift assignment found for this exchange.', 403);
+    }
+    if (exchange.status !== 'drawn') {
+      throw new LocalDebugError(
+        'Gift receipt can only be confirmed while the exchange is in progress.',
+        409,
+      );
+    }
+    mine.received_at ??= new Date().toISOString();
+  }
+  // Same lazy rule as the backend: all confirmed, or 7 days after exchange_date.
+  const due =
+    exchange.exchange_date !== null &&
+    Date.now() >= Date.parse(exchange.exchange_date) + 7 * 86_400_000;
+  if (exchange.status === 'drawn' && (due || rows.every((asgn) => asgn.received_at))) {
+    exchange.status = 'completed';
+  }
+  saveState(state);
+  return {
+    exchange_id: exchangeId,
+    status: exchange.status,
+    confirmed_count: rows.filter((asgn) => asgn.received_at).length,
+    total_count: rows.length,
+    received: Boolean(mine?.received_at),
   };
 }
 

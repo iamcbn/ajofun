@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Link,
   NavLink,
@@ -29,6 +29,7 @@ import type {
   Exclusion,
   FunRating,
   Participant,
+  ReceiptStatus,
   ThankYouNote,
   ThankYouReaction,
   UserProfile,
@@ -74,6 +75,8 @@ export interface ExchangeOutletContext {
     body: string,
   ) => Promise<void>;
   sendThankYouNote: (reaction: ThankYouReaction, note: string) => Promise<void>;
+  receipt: ReceiptStatus | null;
+  confirmReceived: () => Promise<void>;
   submitFunRatingNote: (
     stars: number | null,
     banter: string,
@@ -92,6 +95,8 @@ export function ExchangeLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false);
+  const navRef = useRef<HTMLElement>(null);
+  const [indicator, setIndicator] = useState({ left: 0, width: 0, ready: false, animate: false });
 
   const {
     exchange,
@@ -119,6 +124,8 @@ export function ExchangeLayout() {
     sendAnonymousMessage,
     sendThankYouNote,
     submitFunRatingNote,
+    receipt,
+    confirmReceived,
   } = useExchange(id);
 
   useEffect(() => {
@@ -132,6 +139,33 @@ export function ExchangeLayout() {
       warmUpBackend();
     }
   }, [authLoading, user]);
+
+  const tabsVisible = !(loading || authLoading || debugPreviewLoading) && Boolean(exchange && user);
+  const revealedAt = myAssignment?.revealed_at ?? null;
+  const incomingCount = incomingMessages.length;
+
+  // Slide the tab indicator to the active tab; first measurement snaps, later ones animate.
+  useLayoutEffect(() => {
+    if (!tabsVisible) return;
+    const nav = navRef.current;
+    if (!nav) return;
+    const measure = () => {
+      const active = nav.querySelector<HTMLElement>('a[aria-current="page"]');
+      if (!active) {
+        setIndicator((prev) => ({ ...prev, ready: false }));
+        return;
+      }
+      setIndicator((prev) => ({
+        left: active.offsetLeft,
+        width: active.offsetWidth,
+        ready: true,
+        animate: prev.ready,
+      }));
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [tabsVisible, location.pathname, exchange?.status, revealedAt, incomingCount, liveStatus]);
 
   const isOrganizer = Boolean(exchange && user && exchange.organizer_id === user.id);
   const isDrawn = exchange?.status === 'drawn' || exchange?.status === 'completed';
@@ -182,9 +216,13 @@ export function ExchangeLayout() {
       sendAnonymousMessage,
       sendThankYouNote,
       submitFunRatingNote,
+      receipt,
+      confirmReceived,
     };
   }, [
     addExclusion,
+    confirmReceived,
+    receipt,
     canDraw,
     exchange,
     exclusions,
@@ -240,10 +278,8 @@ export function ExchangeLayout() {
   }
 
   const tabClass = ({ isActive }: { isActive: boolean }) =>
-    `inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] transition-all whitespace-nowrap sm:gap-2 sm:px-4 sm:text-sm ${
-      isActive
-        ? 'bg-surface font-semibold text-ink shadow-sm border border-hairline'
-        : 'border border-transparent text-ink-muted hover:text-ink'
+    `relative z-10 inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] transition-colors duration-200 whitespace-nowrap sm:gap-2 sm:px-4 sm:text-sm ${
+      isActive ? 'font-semibold text-ink' : 'text-ink-muted hover:text-ink'
     }`;
 
   return (
@@ -380,9 +416,22 @@ export function ExchangeLayout() {
 
       <div>
         <nav
+          ref={navRef}
           aria-label="Exchange sections"
-          className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-hairline bg-surface-subtle/80 p-1"
+          className="relative inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-hairline bg-surface-subtle/80 p-1"
         >
+          <span
+            aria-hidden="true"
+            style={{
+              width: indicator.width,
+              transform: `translateX(${indicator.left}px)`,
+              opacity: indicator.ready ? 1 : 0,
+              transition: indicator.animate
+                ? 'transform 380ms cubic-bezier(0.16, 1, 0.3, 1), width 380ms cubic-bezier(0.16, 1, 0.3, 1)'
+                : 'none',
+            }}
+            className="pointer-events-none absolute bottom-1 left-0 top-1 rounded-lg border border-hairline bg-surface shadow-sm"
+          />
           <NavLink to={`/exchanges/${exchange.id}`} end className={tabClass}>
             <span>Overview</span>
           </NavLink>
@@ -431,7 +480,9 @@ export function ExchangeLayout() {
         </nav>
       </div>
 
-      <Outlet context={outletContext} />
+      <div key={location.pathname} className="animate-fade-in">
+        <Outlet context={outletContext} />
+      </div>
     </div>
   );
 }

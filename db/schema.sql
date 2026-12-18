@@ -47,6 +47,9 @@ ALTER TABLE public.exchanges
 ALTER TABLE public.exchanges
   ADD COLUMN IF NOT EXISTS enable_fun_ratings BOOLEAN NOT NULL DEFAULT false;
 
+ALTER TABLE public.exchanges
+  ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ;
+
 CREATE TABLE IF NOT EXISTS public.participants (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   exchange_id UUID NOT NULL REFERENCES public.exchanges(id) ON DELETE CASCADE,
@@ -86,6 +89,10 @@ CREATE TABLE IF NOT EXISTS public.assignments (
   UNIQUE (exchange_id, recipient_id),
   CHECK (giver_id <> recipient_id)
 );
+
+-- Set by the backend only when the recipient confirms their gift arrived.
+ALTER TABLE public.assignments
+  ADD COLUMN IF NOT EXISTS received_at TIMESTAMPTZ;
 
 -- Deliberately contains NO giver_id / sender_user_id column so recipients reading
 -- incoming messages from their Anonymous Gifter never receive giver identity via JSON.

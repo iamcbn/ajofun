@@ -48,7 +48,16 @@ export interface Assignment {
   giver_id: string;
   recipient_id: string;
   revealed_at: string | null;
+  received_at?: string | null;
   created_at: string;
+}
+
+export interface ReceiptStatus {
+  exchange_id: string;
+  status: ExchangeStatus;
+  confirmed_count: number;
+  total_count: number;
+  received: boolean;
 }
 
 // Stored DB/API role value ('santa' represents the Anonymous Gifter)
