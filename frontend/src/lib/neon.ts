@@ -699,7 +699,7 @@ export interface SelectQuery {
 
 const TABLE_DEFAULT_SELECT: Record<string, string> = {
   exchanges:
-    'id,title,description,budget_amount,currency,exchange_date,target_participants,invite_code,organizer_id,status,drawn_at,created_at',
+    'id,title,description,budget_amount,currency,exchange_date,target_participants,invite_code,organizer_id,status,enable_fun_ratings,drawn_at,created_at',
   participants:
     'id,exchange_id,user_id,display_name,alias,wishlist_items,dislikes,delivery_notes,joined_at',
   exclusions:
@@ -708,6 +708,8 @@ const TABLE_DEFAULT_SELECT: Record<string, string> = {
     'id,exchange_id,giver_id,recipient_id,revealed_at,created_at',
   anonymous_messages:
     'id,exchange_id,assignment_id,sender_role,body,created_at',
+  fun_ratings:
+    'id,exchange_id,stars,banter,vote_compile,created_at',
 };
 
 function buildFilterParams(table: string, query?: SelectQuery): URLSearchParams {
