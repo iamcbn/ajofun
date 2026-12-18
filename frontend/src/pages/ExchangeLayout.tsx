@@ -248,58 +248,13 @@ export function ExchangeLayout() {
 
   return (
     <div className="animate-fade-in space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div>
         <Link
           to="/"
           className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-surface px-3 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-subtle hover:text-ink"
         >
           &larr; All exchanges
         </Link>
-
-        <nav
-          aria-label="Exchange sections"
-          className="flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-hairline bg-surface-subtle/80 p-1"
-        >
-          <NavLink to={`/exchanges/${exchange.id}`} end className={tabClass}>
-            <span>Overview</span>
-          </NavLink>
-
-          <NavLink to={`/exchanges/${exchange.id}/match`} className={tabClass}>
-            <span>Secret Match</span>
-            {isDrawn && myAssignment && !myAssignment.revealed_at && (
-              <span className="rounded-full bg-seal/10 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-seal sm:px-2 sm:text-[10px]">
-                Sealed
-              </span>
-            )}
-          </NavLink>
-
-          <NavLink to={`/exchanges/${exchange.id}/qa`} className={tabClass}>
-            <span>
-              <span className="sr-only sm:not-sr-only">Anonymous </span>Q&amp;A
-            </span>
-            {isDrawn && liveStatus === 'live' && (
-              <span
-                className="relative flex h-2 w-2"
-                aria-label="Live connected"
-                title="Live connected"
-              >
-                <span
-                  className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"
-                  aria-hidden="true"
-                />
-                <span
-                  className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500"
-                  aria-hidden="true"
-                />
-              </span>
-            )}
-            {isDrawn && incomingMessages.length > 0 && (
-              <span className="rounded-full bg-pine/10 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-pine sm:px-2 sm:text-[10px]">
-                {incomingMessages.length}
-              </span>
-            )}
-          </NavLink>
-        </nav>
       </div>
 
       <header className="relative rounded-2xl border border-hairline bg-surface p-4 sm:p-6 space-y-3 sm:space-y-4">
@@ -422,6 +377,59 @@ export function ExchangeLayout() {
           </div>
         </div>
       </header>
+
+      <div>
+        <nav
+          aria-label="Exchange sections"
+          className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-hairline bg-surface-subtle/80 p-1"
+        >
+          <NavLink to={`/exchanges/${exchange.id}`} end className={tabClass}>
+            <span>Overview</span>
+          </NavLink>
+
+          <NavLink to={`/exchanges/${exchange.id}/match`} className={tabClass}>
+            <span>Secret Match</span>
+            {isDrawn && myAssignment && !myAssignment.revealed_at && (
+              <span className="rounded-full bg-seal/10 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-seal sm:px-2 sm:text-[10px]">
+                Sealed
+              </span>
+            )}
+          </NavLink>
+
+          <NavLink to={`/exchanges/${exchange.id}/qa`} className={tabClass}>
+            <span>
+              <span className="sr-only sm:not-sr-only">Anonymous </span>Q&amp;A
+            </span>
+            {isDrawn && liveStatus === 'live' && (
+              <span
+                className="relative flex h-2 w-2"
+                aria-label="Live connected"
+                title="Live connected"
+              >
+                <span
+                  className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"
+                  aria-hidden="true"
+                />
+                <span
+                  className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500"
+                  aria-hidden="true"
+                />
+              </span>
+            )}
+            {isDrawn && incomingMessages.length > 0 && (
+              <span className="rounded-full bg-pine/10 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-pine sm:px-2 sm:text-[10px]">
+                {incomingMessages.length}
+              </span>
+            )}
+          </NavLink>
+
+          {isDrawn && (
+            <NavLink to={`/exchanges/${exchange.id}/wrap-up`} className={tabClass}>
+              <span>Wrap-up</span>
+            </NavLink>
+          )}
+        </nav>
+      </div>
 
       <Outlet context={outletContext} />
     </div>
